@@ -1,6 +1,41 @@
 import XCTest
 
 final class Typing: KeyboardUITest {
+    func testBackspaceRepeatInTextAndComposition() {
+        tap("英")
+        type("abcdefghij")
+        tap("退格")
+        XCTAssertEqual(field.value as? String, "abcdefghi")
+        host.buttons["退格"].press(forDuration: 0.7)
+        let remaining = (field.value as? String ?? "").count
+        XCTAssertGreaterThan(remaining, 0)
+        XCTAssertLessThan(remaining, 8)
+
+        tap("中")
+        type("nihaoshijie")
+        XCTAssertTrue(host.staticTexts["nihaoshijie"].exists)
+        host.buttons["退格"].press(forDuration: 0.7)
+        XCTAssertFalse(host.staticTexts["nihaoshijie"].exists)
+        XCTAssertEqual((field.value as? String ?? "").count, remaining)
+    }
+
+    func testNineKeyBackspaceRepeat() {
+        tap("keyboard-settings-toggle")
+        host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输入方案")).firstMatch.tap()
+        tap("九宫格")
+        tap("返回")
+        tap("完成")
+        tap("英")
+        type("abcdefghij")
+        tap("中")
+        tap("⌫")
+        XCTAssertEqual(field.value as? String, "abcdefghi")
+        host.buttons["⌫"].press(forDuration: 0.7)
+        let remaining = (field.value as? String ?? "").count
+        XCTAssertGreaterThan(remaining, 0)
+        XCTAssertLessThan(remaining, 8)
+    }
+
     func testTwoMistapsAndUndo() {
         host.buttons["n"].tap()
         host.buttons["u"].coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()

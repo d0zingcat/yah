@@ -54,6 +54,7 @@ final class KeyboardController: UIInputViewController {
 
     private let voicePanel = KeyboardVoicePanel()
     private var voiceTimer: Timer?
+    private var backspaceTimer: Timer?
     private var voiceStateToken: Int32?
     private var waitingForVoice: (recording: UUID, document: UUID)?
     private var startingVoice: (recording: UUID, document: UUID, expires: Date)?
@@ -83,6 +84,7 @@ final class KeyboardController: UIInputViewController {
     private var isKeyboardVisible = false
 
     deinit {
+        backspaceTimer?.invalidate()
         if let token = voiceStateToken { notify_cancel(token) }
     }
 
@@ -803,6 +805,7 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        stopBackspaceRepeat()
         isKeyboardVisible = false
     }
 
@@ -937,6 +940,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func rebuild() {
+        stopBackspaceRepeat()
         let layout = keyLayout
         renderedKeyLayout = layout
         let wideNine = nineKeys && layout == .wide
@@ -1020,10 +1024,7 @@ final class KeyboardController: UIInputViewController {
                 keysRow.addArrangedSubview(cap)
             }
             if last && !nineKeys {
-                let delete = button("⌫", style: .control) { keyboard in
-                    if keyboard.composition.spelling.isEmpty { keyboard.textDocumentProxy.deleteBackward() }
-                    else { keyboard.composition.backspace() }
-                }
+                let delete = backspaceButton()
                 delete.configuration?.title = nil
                 delete.configuration?.image = UIImage(systemName: "delete.left")
                 delete.accessibilityLabel = "退格"
@@ -1067,10 +1068,7 @@ final class KeyboardController: UIInputViewController {
         }
         controls.addArrangedSubview(comma)
         if nineKeys {
-            controls.addArrangedSubview(button("⌫", style: .control) {
-                if $0.composition.spelling.isEmpty { $0.textDocumentProxy.deleteBackward() }
-                else { $0.composition.backspace() }
-            })
+            controls.addArrangedSubview(backspaceButton())
         }
         if !wideNine && layout != .compact {
             let navigation = navigationKeys()
@@ -1363,6 +1361,55 @@ final class KeyboardController: UIInputViewController {
             self.refresh()
         }, for: .touchUpInside)
         return key
+    }
+
+    private func backspaceButton() -> UIButton {
+        let key = button("⌫", style: .control) { $0.backspace() }
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(repeatBackspace(_:)))
+        hold.minimumPressDuration = 0.4
+        key.addGestureRecognizer(hold)
+        key.addAction(UIAction { [weak self, weak hold] _ in
+            self?.stopBackspaceRepeat()
+            hold?.isEnabled = false
+            hold?.isEnabled = true
+        }, for: .touchDragExit)
+        return key
+    }
+
+    private func backspace() {
+        if composition.spelling.isEmpty { textDocumentProxy.deleteBackward() }
+        else { composition.backspace() }
+    }
+
+    private func stopBackspaceRepeat() {
+        backspaceTimer?.invalidate()
+        backspaceTimer = nil
+    }
+
+    @objc private func repeatBackspace(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            guard let key = gesture.view, key.bounds.contains(gesture.location(in: key)) else { return }
+            stopBackspaceRepeat()
+            let timer = Timer(timeInterval: 0.07, repeats: true) { [weak self] _ in
+                self?.performRepeatedBackspace()
+            }
+            backspaceTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+            performRepeatedBackspace()
+        case .changed:
+            if let key = gesture.view, !key.bounds.contains(gesture.location(in: key)) { stopBackspaceRepeat() }
+        case .ended, .cancelled, .failed:
+            stopBackspaceRepeat()
+        default:
+            break
+        }
+    }
+
+    private func performRepeatedBackspace() {
+        closeCandidates()
+        backspace()
+        refresh()
     }
 
     private func phraseMenu() -> UIMenu {
