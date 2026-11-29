@@ -1,6 +1,27 @@
 import XCTest
 
 final class KeyboardGeometry: KeyboardUITest {
+    func testKeyRowsStayInPlaceAsCandidatesAppearAndClear() {
+        let keys = ["q", "a", "z", "空格"].map { host.buttons[$0].firstMatch }
+        let idleFrames = keys.map(\.frame)
+        XCTAssertTrue(idleFrames.allSatisfy { !$0.isEmpty })
+
+        type("nihao")
+        let candidate = host.buttons["你好"].firstMatch
+        XCTAssertTrue(candidate.waitForExistence(timeout: 3))
+        for (key, frame) in zip(keys, idleFrames) {
+            XCTAssertEqual(key.frame.minY, frame.minY, accuracy: 1, key.label)
+            XCTAssertEqual(key.frame.height, frame.height, accuracy: 1, key.label)
+        }
+
+        candidate.tap()
+        XCTAssertEqual(field.value as? String, "你好")
+        for (key, frame) in zip(keys, idleFrames) {
+            XCTAssertEqual(key.frame.minY, frame.minY, accuracy: 1, key.label)
+            XCTAssertEqual(key.frame.height, frame.height, accuracy: 1, key.label)
+        }
+    }
+
     func testCrossRowDoublePinyinAndNineKeyCorrections() {
         let full = host.buttons["全拼"].firstMatch
         XCTAssertTrue(full.waitForExistence(timeout: 4))

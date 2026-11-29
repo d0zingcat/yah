@@ -445,7 +445,8 @@ final class KeyboardController: UIInputViewController {
         toolbar.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
         voiceLink.didMove(toParent: self)
         mainToolbar = toolbar
-        let toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: 46)
+        let toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: preferredToolbarHeight)
+        toolbarHeight.priority = UILayoutPriority(999)
         self.toolbarHeight = toolbarHeight
         toolbarHeight.isActive = true
         stack.addArrangedSubview(toolbar)
@@ -1271,6 +1272,13 @@ final class KeyboardController: UIInputViewController {
         return standard + delta + (traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? 16 : 0)
     }
 
+    private var preferredToolbarHeight: CGFloat {
+        let spellingFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traitCollection)
+        let candidateHeight = max(36, ceil(keyFont(.preferredCandidate).lineHeight) + 8)
+        // Reserve space for both lines even when the spelling label is hidden.
+        return max(54, ceil(spellingFont.lineHeight) + candidateHeight)
+    }
+
     private func keyFont(_ style: KeyStyle) -> UIFont {
         let base: CGFloat = style == .letter ? 22 : (style.isCandidate ? 19 : 16)
         let adjusted = base + CGFloat(appearance.font.rawValue) * 2
@@ -1289,6 +1297,7 @@ final class KeyboardController: UIInputViewController {
 
     private func updateAppearance() {
         updateKeyboardHeight()
+        toolbarHeight?.constant = preferredToolbarHeight
         candidatePanel.wordFont = keyFont(.candidate)
         rebuild()
         refresh()
@@ -1664,7 +1673,6 @@ final class KeyboardController: UIInputViewController {
             return String(ascii - 63)
         }.joined() : displayed
         spelling.isHidden = spelling.text?.isEmpty != false
-        toolbarHeight?.constant = spelling.isHidden ? 46 : 54
         suggestions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if !settingsPanel.isHidden { refreshSettingsPanel() }
         if composition.canPage(backward: true) {
