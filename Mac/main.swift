@@ -15,7 +15,7 @@ if CommandLine.arguments.contains("--install") || CommandLine.arguments.contains
     if sources.isEmpty {
         print("No input sources found for \(bundleID)")
     }
-    // Enable only; switching to Yah is left to the user (Ctrl-Space or the input menu).
+    // Enable only; switching to YaH is left to the user (Ctrl-Space or the input menu).
     for source in sources {
         let id = TISGetInputSourceProperty(source, kTISPropertyInputSourceID)
             .map { Unmanaged<CFString>.fromOpaque($0).takeUnretainedValue() as String } ?? "<unknown>"
@@ -72,5 +72,5 @@ class YahController: IMKInputController {
 }
 
 let app = NSApplication.shared
-let server = IMKServer(name: "Yah_Connection", bundleIdentifier: Bundle.main.bundleIdentifier!)
+let server = IMKServer(name: "YaH_Connection", bundleIdentifier: Bundle.main.bundleIdentifier!)
 app.run()

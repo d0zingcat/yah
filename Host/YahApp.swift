@@ -62,9 +62,9 @@ private struct YahRootView: View {
         }
         .onAppear(perform: refreshKeyboardActivation)
         .onOpenURL { url in
-            if url.scheme == "local-yah-voice", url.host == "settings" {
+            if url.scheme == VoiceHandoff.urlScheme, url.host == "settings" {
                 showingSettings = true
-            } else if url.scheme == "local-yah-voice", ["start", "standby", "resume"].contains(url.host ?? "") {
+            } else if url.scheme == VoiceHandoff.urlScheme, ["start", "standby", "resume"].contains(url.host ?? "") {
                 onboardingCompleted = true
                 incomingVoiceURL = url
                 showingSettings = true
@@ -140,12 +140,12 @@ private struct YahKeyboardOnboarding: View {
 
     private var enableKeyboard: some View {
         VStack(spacing: 20) {
-            Text("第一步 · 启用 Yah 输入法")
+            Text("第一步 · 启用 YaH 输入法")
                 .font(.title2.bold())
                 .multilineTextAlignment(.center)
             VStack(alignment: .leading, spacing: 14) {
-                Label("打开「设置」→「Yah」→「键盘」", systemImage: "1.circle.fill")
-                Label("开启「Yah」与「允许完全访问」", systemImage: "2.circle.fill")
+                Label("打开「设置」→「YaH」→「键盘」", systemImage: "1.circle.fill")
+                Label("开启「YaH」与「允许完全访问」", systemImage: "2.circle.fill")
                 Text("如果没有看到「键盘」选项，请退出并重新打开系统设置。允许完全访问用于键盘内语音识别及方案同步。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -166,7 +166,7 @@ private struct YahKeyboardOnboarding: View {
 
             Button("我已启用，下一步") { step = 2 }
                 .buttonStyle(.bordered)
-            Button("稍后进入 Yah 设置", action: onEnterSettings)
+            Button("稍后进入 YaH 设置", action: onEnterSettings)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -174,14 +174,14 @@ private struct YahKeyboardOnboarding: View {
 
     private var switchKeyboard: some View {
         VStack(spacing: 20) {
-            Text("第二步 · 切换到 Yah 输入法")
+            Text("第二步 · 切换到 YaH 输入法")
                 .font(.title2.bold())
                 .multilineTextAlignment(.center)
-            Text("点按下方输入框调出键盘，再长按 🌐 地球键并选择 Yah。")
+            Text("点按下方输入框调出键盘，再长按 🌐 地球键并选择 YaH。")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             VStack(spacing: 8) {
-                Text("长按 🌐 切换到 Yah 输入法")
+                Text("长按 🌐 切换到 YaH 输入法")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(YahTheme.accent)
                 TextField("点此调出键盘", text: .constant(""))
@@ -202,12 +202,12 @@ private struct YahKeyboardOnboarding: View {
                 }
                 .buttonStyle(.borderedProminent)
             } else {
-                ProgressView("等待切换到 Yah 输入法…")
+                ProgressView("等待切换到 YaH 输入法…")
                     .tint(YahTheme.accent)
             }
             Button("返回第一步") { step = 1 }
                 .buttonStyle(.bordered)
-            Button("稍后进入 Yah 设置", action: onEnterSettings)
+            Button("稍后进入 YaH 设置", action: onEnterSettings)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -218,7 +218,7 @@ private struct YahKeyboardOnboarding: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 64))
                 .foregroundStyle(.green)
-            Text("已开启 Yah 输入法")
+            Text("已开启 YaH 输入法")
                 .font(.title2.bold())
             Text("选择常用输入方案，之后也可在键盘工具栏中随时更改。")
                 .multilineTextAlignment(.center)
@@ -246,7 +246,7 @@ private struct YahKeyboardOnboarding: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            Button("进入 Yah 主设置页", action: onEnterSettings)
+            Button("进入 YaH 主设置页", action: onEnterSettings)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
             Button("重新查看启用步骤") { step = 1 }
@@ -365,7 +365,7 @@ private struct VoiceSetupView: View {
                             Text(timerInterval: min(Date(), active.expires)...active.expires, countsDown: true)
                                 .monospacedDigit().fixedSize()
                         }
-                        Text("回到原输入框，点 Yah 键盘上的麦克风开始说话，再点停止即可输入。")
+                        Text("回到原输入框，点 YaH 键盘上的麦克风开始说话，再点停止即可输入。")
                             .font(.footnote)
                         Button("结束连续听写") { endStandby() }
                     } else {
@@ -375,7 +375,7 @@ private struct VoiceSetupView: View {
                             Label(enablingStandby ? "正在准备麦克风…" : "开启语音待机", systemImage: "mic")
                         }
                         .disabled(phase != .idle || enablingStandby)
-                        Text("先在系统设置 → 通用 → 键盘 → 键盘 → Yah 中开启「允许完全访问」。待机时麦克风橙点会亮起，待命声音会被丢弃。只有在键盘上点开始后才会录下本段；待机结束后橙点熄灭。")
+                        Text("先在系统设置 → 通用 → 键盘 → 键盘 → YaH 中开启「允许完全访问」。待机时麦克风橙点会亮起，待命声音会被丢弃。只有在键盘上点开始后才会录下本段；待机结束后橙点熄灭。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if phase == .requestingPermission { ProgressView("正在准备麦克风…") }
@@ -432,11 +432,11 @@ private struct VoiceSetupView: View {
                 Section("拼音键盘") {
                     Button("查看键盘启用引导", action: onShowOnboarding)
                     NavigationLink("社区输入方案") { CommunitySchemeSettings() }
-                    Text("可在系统设置 → 通用 → 键盘 → 键盘中添加 Yah。使用连续听写时，请在该列表点 Yah，打开「允许完全访问」。")
+                    Text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。")
                 }
 
             }
-            .navigationTitle("Yah")
+            .navigationTitle("YaH")
             .task {
                 // Dismiss standby activities left by earlier versions.
                 if #available(iOS 16.2, *) {
@@ -523,7 +523,7 @@ private struct VoiceSetupView: View {
     }
 
     private func handleVoiceURL(_ url: URL) {
-        guard url.scheme == "local-yah-voice" else { return }
+        guard url.scheme == VoiceHandoff.urlScheme else { return }
         if url.host == "resume" {
             guard url.pathComponents.count == 3, let id = UUID(uuidString: url.pathComponents[1]),
                   VoiceHandoff.acceptKeyboardLink(url) else {
@@ -723,14 +723,6 @@ private struct VoiceSetupView: View {
             if standby.session != nil { endStandby() }
             show(text, succeeded: false)
         }
-        if let pending = pendingSpeech {
-            if pending.expires > Date() {
-                reportFailure("请先继续转写或丢弃上一段录音。")
-                return
-            }
-            pending.remove()
-            pendingSpeech = nil
-        }
         do {
             guard let stored = try VoiceConfigurationStore.load(),
                   !stored.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -778,6 +770,8 @@ private struct VoiceSetupView: View {
                     try await recorder.start()
                     try Task.checkCancellation()
                     if forKeyboard { try recorder.connectKeyboard(id: requestedID ?? UUID()) }
+                    pendingSpeech?.remove()
+                    pendingSpeech = nil
                     if requestedID != nil {
                         handoffOverlay = nil
                         refreshStandbyDeadline()
@@ -804,7 +798,7 @@ private struct VoiceSetupView: View {
         let recording = recorder.keyboardSessionID
         var background = UIBackgroundTaskIdentifier.invalid
         if recording != nil {
-            background = UIApplication.shared.beginBackgroundTask(withName: "Yah 转写") {
+            background = UIApplication.shared.beginBackgroundTask(withName: "YaH 转写") {
                 transcriptionTask?.cancel()
                 if background != .invalid { UIApplication.shared.endBackgroundTask(background); background = .invalid }
             }
@@ -1107,7 +1101,7 @@ private struct StandbyHandoffOverlay: View {
                 Spacer()
 
                 HStack(spacing: 16) {
-                    Button("留在 Yah 设置", action: onStayInApp)
+                    Button("留在 YaH 设置", action: onStayInApp)
                         .buttonStyle(.bordered)
                     Button("结束待机", role: .destructive, action: onEndStandby)
                         .buttonStyle(.bordered)
@@ -1132,7 +1126,7 @@ private final class VoiceLaunch: ObservableObject {
 
 struct StartYahVoice: AppIntent {
     static var title: LocalizedStringResource = "开始语音输入"
-    static var description = IntentDescription("打开 Yah 并开始录音，结束后转写为文字。")
+    static var description = IntentDescription("打开 YaH 并开始录音，结束后转写为文字。")
     static var openAppWhenRun: Bool = true
 
     @MainActor

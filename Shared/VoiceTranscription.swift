@@ -12,18 +12,21 @@ enum VoiceTranscriptionError: LocalizedError {
     case invalidEndpoint
     case unreadableAudio
     case invalidResponse
+    case noSpeech
     case server(status: Int, message: String)
 
     var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            "请在 Yah 中填写 ElevenLabs API Key。"
+            "请在 YaH 中填写 ElevenLabs API Key。"
         case .invalidEndpoint:
             "语音服务地址无效，必须使用 HTTPS。"
         case .unreadableAudio:
             "录音文件读取失败。"
         case .invalidResponse:
             "语音服务返回了无法识别的结果。"
+        case .noSpeech:
+            "未识别到语音内容。"
         case .server(let status, let message):
             "转写失败（\(status)）：\(message)"
         }
@@ -52,7 +55,8 @@ extension VoiceTranscriptionError {
         }
         switch error as? VoiceTranscriptionError {
         case .server(let status, _): return status == 429 ? "服务繁忙" : "服务异常 \(status)"
-        case .invalidResponse: return "未识别到语音内容"
+        case .invalidResponse: return "服务返回格式异常"
+        case .noSpeech: return "未识别到语音内容"
         case .unreadableAudio: return "录音读取失败"
         default: return "未知原因"
         }
@@ -131,7 +135,7 @@ struct ElevenLabsTranscriptionProvider: VoiceTranscriptionProvider {
             if !text.isEmpty { return text }
         }
         let text = Self.cleanedTranscript(decoded.text)
-        guard !text.isEmpty else { throw VoiceTranscriptionError.invalidResponse }
+        guard !text.isEmpty else { throw VoiceTranscriptionError.noSpeech }
         return text
     }
 
@@ -154,11 +158,9 @@ struct ElevenLabsTranscriptionProvider: VoiceTranscriptionProvider {
         var body = Data()
         body.appendFormField(name: "model_id", value: configuration.model, boundary: boundary)
         body.appendFormField(name: "tag_audio_events", value: "false", boundary: boundary)
-        if configuration.supportsTranscriptCleanup {
+        if configuration.supportsTranscriptCleanup, configuration.polishTranscript {
             body.appendFormField(name: "no_verbatim", value: "true", boundary: boundary)
-            if configuration.polishTranscript {
-                body.appendFormField(name: "transcript_edit", value: Self.polishInstruction, boundary: boundary)
-            }
+            body.appendFormField(name: "transcript_edit", value: Self.polishInstruction, boundary: boundary)
         }
         if !configuration.language.isEmpty {
             body.appendFormField(name: "language_code", value: configuration.language, boundary: boundary)

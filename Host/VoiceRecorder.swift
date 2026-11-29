@@ -11,7 +11,7 @@ enum VoiceRecorderError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .permissionDenied:
-            "请在系统设置中允许 Yah 使用麦克风。"
+            "请在系统设置中允许 YaH 使用麦克风。"
         case .recordingUnavailable:
             "麦克风暂时不可用。"
         case .noRecording:

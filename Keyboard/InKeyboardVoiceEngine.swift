@@ -10,7 +10,7 @@ final class InKeyboardVoiceEngine: NSObject, @preconcurrency AVAudioRecorderDele
         var errorDescription: String? {
             switch self {
             case .microphoneDenied:
-                return "请在系统设置中允许 Yah 键盘使用麦克风。"
+                return "请在系统设置中允许 YaH 键盘使用麦克风。"
             case .recordingUnavailable:
                 return "麦克风暂不可用，请检查权限或稍后重试。"
             }

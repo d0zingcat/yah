@@ -9,7 +9,7 @@ private enum SchemeImportError: LocalizedError {
         switch self {
         case .missing: return "文件夹顶层需要至少一个 .schema.yaml 方案文件。"
         case .invalid(let id): return "无法部署方案「" + id + "」。请检查方案文件、词典和依赖是否齐全。"
-        case .unavailable: return "无法读取 Yah 内置的 Rime 数据。"
+        case .unavailable: return "无法读取 YaH 内置的 Rime 数据。"
         }
     }
 }
@@ -35,7 +35,7 @@ private actor SchemeImporter {
         }
         guard let plugins = Bundle.main.builtInPlugInsURL,
               let keyboard = try fm.contentsOfDirectory(at: plugins, includingPropertiesForKeys: nil)
-                .compactMap({ Bundle(url: $0) }).first(where: { $0.bundleIdentifier == "local.yah.ios.keyboard" }),
+                .compactMap({ Bundle(url: $0) }).first(where: { $0.bundleIdentifier == "dev.d0zingcat.yah.keyboard" }),
               let bundled = keyboard.url(forResource: "RimeData", withExtension: nil)
         else { throw SchemeImportError.unavailable }
         let ids = try fm.contentsOfDirectory(atPath: source.path).filter { $0.hasSuffix(".schema.yaml") }
@@ -143,7 +143,7 @@ struct CommunitySchemeSettings: View {
                 if working { ProgressView() }
                 if !message.isEmpty { Text(message) }
             } footer: {
-                Text("选择包含 .schema.yaml 和所需词典的文件夹。Yah 在本机编译，成功后替换上次导入的一组方案。回到键盘，点候选栏左侧的方案名即可切换。")
+                Text("选择包含 .schema.yaml 和所需词典的文件夹。YaH 在本机编译，成功后替换上次导入的一组方案。回到键盘，点候选栏左侧的方案名即可切换。")
             }
         }
         .navigationTitle("社区方案")
@@ -244,7 +244,7 @@ private struct PersonalLexiconSettings: View {
                 }
                 if matches.dropFirst(100).first != nil { Text("请搜索以查看其他词条。").foregroundStyle(.secondary) }
             } header: { Text("个人词库（\(entries.count)）") }
-              footer: { Text("内置全拼、小鹤双拼和自然码双拼按输入的实际编码匹配，九宫格自动映射相同字母的数字键。切回 Yah 键盘后生效。") }
+              footer: { Text("内置全拼、小鹤双拼和自然码双拼按输入的实际编码匹配，九宫格自动映射相同字母的数字键。切回 YaH 键盘后生效。") }
         }
         .disabled(busy)
         .navigationTitle("个人词库")

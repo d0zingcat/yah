@@ -69,7 +69,9 @@ final class KeyboardController: UIInputViewController {
     private let voiceStatus = UILabel()
     private let voiceRetry = UIButton(type: .system)
     private let voiceStatusRow = UIStackView()
+    private var voiceStatusHeightConstraint: NSLayoutConstraint?
     private weak var mainToolbar: UIView?
+    private var toolbarHeight: NSLayoutConstraint?
     private let insertVoice = UIButton(type: .system)
     private var canInsertVoice = false {
         didSet { updateVoiceVisibility() }
@@ -123,9 +125,9 @@ final class KeyboardController: UIInputViewController {
         updateVoiceHandoff()
     }
 
-    private func requestVoiceURL() -> URL? {
+    private func requestVoiceURL(retrying: Bool = false) -> URL? {
         guard hasFullAccess else {
-            reportVoice("请在系统设置中为 Yah 键盘开启「允许完全访问」。", in: currentDocumentID)
+            reportVoice("请在系统设置中为 YaH 键盘开启「允许完全访问」。", in: currentDocumentID)
             return nil
         }
         guard let document = currentDocumentID, viewIfLoaded?.window != nil else {
@@ -143,7 +145,11 @@ final class KeyboardController: UIInputViewController {
         closeCandidates()
         voiceMessage = nil
         let standby = VoiceHandoff.standby()
-        if let recording = VoiceHandoff.recovery()?.recording {
+        if retrying {
+            guard let recording = VoiceHandoff.recovery()?.recording else {
+                reportVoice("这段录音已过期，请重新录音。", in: document)
+                return nil
+            }
             if let standby {
                 do {
                     try VoiceHandoff.requestRetry(in: standby, recording: recording)
@@ -154,7 +160,7 @@ final class KeyboardController: UIInputViewController {
                 return nil
             }
             scheduleVoiceLaunchCheck()
-            return URL(string: "local-yah-voice://resume/")!
+            return URL(string: "\(VoiceHandoff.urlScheme)://resume/")!
                 .appendingPathComponent(recording.uuidString)
                 .appendingPathComponent(VoiceHandoff.keyboardTicket()?.uuidString ?? "setup")
         }
@@ -173,7 +179,7 @@ final class KeyboardController: UIInputViewController {
         standbyLaunch = (launchID, now.addingTimeInterval(30))
         singleSource = (document, now)
         scheduleVoiceLaunchCheck()
-        let base = URL(string: "local-yah-voice://standby/")!
+        let base = URL(string: "\(VoiceHandoff.urlScheme)://standby/")!
             .appendingPathComponent(launchID.uuidString)
             .appendingPathComponent(VoiceHandoff.keyboardTicket()?.uuidString ?? "setup")
         guard let host = hostBundleIDHint(), var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
@@ -183,12 +189,12 @@ final class KeyboardController: UIInputViewController {
         return components.url ?? base
     }
 
-    /// Best-effort read of the host app's bundle ID (iOS 26.3 and earlier). Absent, null, or Yah-owned values are nil.
+    /// Best-effort read of the host app's bundle ID (iOS 26.3 and earlier). Absent, null, or YaH-owned values are nil.
     private func hostBundleIDHint() -> String? {
         let key = "_hostBundleID"
         guard let parent, parent.responds(to: NSSelectorFromString(key)),
               let id = parent.value(forKey: key) as? String,
-              !id.isEmpty, !id.hasPrefix("local.yah.") else { return nil }
+              !id.isEmpty, !VoiceHandoff.ownsBundleIdentifier(id) else { return nil }
         return id
     }
 
@@ -211,11 +217,11 @@ final class KeyboardController: UIInputViewController {
             standbyLaunch = nil
             singleSource = nil
         }
-        reportVoice("无法打开 Yah，请先打开 Yah 开启语音待机。", in: currentDocumentID)
+        reportVoice("无法打开 YaH，请先打开 YaH 开启语音待机。", in: currentDocumentID)
     }
 
-    private func openVoice() {
-        guard let url = requestVoiceURL() else { return }
+    private func openVoice(retrying: Bool = false) {
+        guard let url = requestVoiceURL(retrying: retrying) else { return }
         guard let context = extensionContext else { showLaunchFallback(); return }
         context.open(url) { [weak self] accepted in
             if !accepted { DispatchQueue.main.async { self?.showLaunchFallback() } }
@@ -250,6 +256,10 @@ final class KeyboardController: UIInputViewController {
     private static let controlColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.29, alpha: 1) : .systemGray3 }
     private static let accentKey = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.96, alpha: 1) : .label }
     private static let accentInk = UIColor { $0.userInterfaceStyle == .dark ? .black : .white }
+    private static let preferredCandidateFill = UIColor { traits in
+        YahTheme.accentUIColor.resolvedColor(with: traits)
+            .withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.20 : 0.12)
+    }
 
     private func closeCandidates() {
         guard !candidatePanel.isHidden else { return }
@@ -289,6 +299,7 @@ final class KeyboardController: UIInputViewController {
         voiceLink.view.isHidden = isComposing
         insertVoice.isHidden = isComposing || !canInsertVoice
         voiceStatusRow.isHidden = isComposing || voiceStatus.isHidden
+        updateKeyboardHeight()
     }
 
     private enum Scheme: String, CaseIterable {
@@ -350,6 +361,7 @@ final class KeyboardController: UIInputViewController {
         spelling.adjustsFontForContentSizeCategory = true
         spelling.textColor = .secondaryLabel
         spelling.lineBreakMode = .byTruncatingHead
+        spelling.setContentHuggingPriority(.required, for: .vertical)
         let header = UIStackView(arrangedSubviews: [spelling])
         header.axis = .vertical
         header.isLayoutMarginsRelativeArrangement = true
@@ -372,7 +384,10 @@ final class KeyboardController: UIInputViewController {
         }
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = false
-        header.addArrangedSubview(scroll)
+        let candidateRow = UIStackView(arrangedSubviews: [scroll, expandCandidates])
+        candidateRow.spacing = 4
+        header.addArrangedSubview(candidateRow)
+        suggestions.spacing = 4
         scroll.addSubview(suggestions)
         suggestions.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -410,7 +425,9 @@ final class KeyboardController: UIInputViewController {
                 closeSettings()
             }
         }, for: .touchUpInside)
-        expandCandidates.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        let expandWidth = expandCandidates.widthAnchor.constraint(equalToConstant: 34)
+        expandWidth.priority = UILayoutPriority(999)
+        expandWidth.isActive = true
         expandCandidates.setContentHuggingPriority(.required, for: .horizontal)
         expandCandidates.setContentCompressionResistancePriority(.required, for: .horizontal)
         expandCandidates.addAction(UIAction { [weak self] _ in
@@ -422,38 +439,51 @@ final class KeyboardController: UIInputViewController {
                 updateCandidateToggle()
             } else { closeCandidates() }
         }, for: .touchUpInside)
-        let toolbar = UIStackView(arrangedSubviews: [settingsButton, header, expandCandidates, insertVoice, voiceLink.view])
+        let toolbar = UIStackView(arrangedSubviews: [settingsButton, header, insertVoice, voiceLink.view])
         toolbar.spacing = 4
         toolbar.isLayoutMarginsRelativeArrangement = true
         toolbar.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
         voiceLink.didMove(toParent: self)
         mainToolbar = toolbar
-        toolbar.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        let toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: 46)
+        self.toolbarHeight = toolbarHeight
+        toolbarHeight.isActive = true
         stack.addArrangedSubview(toolbar)
         voiceStatus.font = .preferredFont(forTextStyle: .caption1)
-        voiceStatus.textAlignment = .center
-        voiceStatus.textColor = .label
+        voiceStatus.adjustsFontForContentSizeCategory = true
+        voiceStatus.textColor = .secondaryLabel
         voiceStatus.numberOfLines = 2
         voiceStatus.isHidden = true
         voiceStatus.accessibilityIdentifier = "voice-request-status"
         var retryConfig = UIButton.Configuration.tinted()
         retryConfig.title = "重试"
-        retryConfig.cornerStyle = .capsule
-        retryConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 14, bottom: 4, trailing: 14)
+        retryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var title = attributes
+            title.font = .systemFont(ofSize: 13, weight: .semibold)
+            return title
+        }
+        retryConfig.cornerStyle = .small
+        retryConfig.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
         voiceRetry.configuration = retryConfig
         voiceRetry.accessibilityLabel = "重试同一段录音"
         voiceRetry.accessibilityIdentifier = "voice-retry"
         voiceRetry.isHidden = true
         voiceRetry.setContentHuggingPriority(.required, for: .horizontal)
         voiceRetry.setContentCompressionResistancePriority(.required, for: .horizontal)
-        voiceRetry.addAction(UIAction { [weak self] _ in self?.openVoice() }, for: .touchUpInside)
+        voiceRetry.addAction(UIAction { [weak self] _ in self?.openVoice(retrying: true) }, for: .touchUpInside)
         voiceStatusRow.axis = .horizontal
         voiceStatusRow.spacing = 8
         voiceStatusRow.alignment = .center
+        voiceStatusRow.isLayoutMarginsRelativeArrangement = true
+        voiceStatusRow.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
         voiceStatusRow.isHidden = true
         voiceStatusRow.addArrangedSubview(voiceStatus)
         voiceStatusRow.addArrangedSubview(voiceRetry)
         stack.addArrangedSubview(voiceStatusRow)
+        let statusHeight = voiceStatusRow.heightAnchor.constraint(equalToConstant: 36)
+        statusHeight.priority = UILayoutPriority(999)
+        statusHeight.isActive = true
+        voiceStatusHeightConstraint = statusHeight
 
         voicePanel.isHidden = true
         voicePanel.onCancel = { [weak self] in self?.cancelActiveVoice() }
@@ -589,7 +619,7 @@ final class KeyboardController: UIInputViewController {
                 retryingVoice = nil
             } else if retry.until <= now {
                 retryingVoice = nil
-                voiceMessage = (VoiceHandoff.failure(for: retry.recording) ?? "Yah 未确认本机重试，请再点一次。",
+                voiceMessage = (VoiceHandoff.failure(for: retry.recording) ?? "YaH 未确认本机重试，请再点一次。",
                                 retry.document, now.addingTimeInterval(16))
             }
         }
@@ -622,7 +652,7 @@ final class KeyboardController: UIInputViewController {
             } else if starting.expires <= now || standby.flatMap({ VoiceHandoff.pendingStart(in: $0) }) != starting.recording {
                 startingVoice = nil
                 waitingForVoice = nil
-                voiceMessage = ("Yah 未确认启动，请再点麦克风重试。", starting.document, now.addingTimeInterval(16))
+                voiceMessage = ("YaH 未确认启动，请再点麦克风重试。", starting.document, now.addingTimeInterval(16))
             }
         } else if let waiting = waitingForVoice, pending?.recordingID != waiting.recording {
             if let failure = VoiceHandoff.failure(for: waiting.recording) {
@@ -632,7 +662,7 @@ final class KeyboardController: UIInputViewController {
             } else {
                 if resultWaitBegan == nil { resultWaitBegan = now }
                 if let began = resultWaitBegan, now.timeIntervalSince(began) > 45 {
-                    voiceMessage = ("转写尚未送达，可打开 Yah 查看。", waiting.document, now.addingTimeInterval(16))
+                    voiceMessage = ("转写尚未送达，可打开 YaH 查看。", waiting.document, now.addingTimeInterval(16))
                     waitingForVoice = nil
                     resultWaitBegan = nil
                 }
@@ -644,7 +674,7 @@ final class KeyboardController: UIInputViewController {
                 voiceMessage = ("连续听写已结束。", ending.document, now.addingTimeInterval(3))
             } else if ending.until <= now {
                 endingStandby = nil
-                voiceMessage = ("Yah 未确认结束，请在方案菜单重试。", ending.document, now.addingTimeInterval(16))
+                voiceMessage = ("YaH 未确认结束，请在方案菜单重试。", ending.document, now.addingTimeInterval(16))
             }
         }
         if let stopping = stoppingVoice, stopping.recording != visibleSession?.id || stopping.until <= now {
@@ -652,16 +682,15 @@ final class KeyboardController: UIInputViewController {
         }
         if let message = voiceMessage, message.until <= now { voiceMessage = nil }
 
-        let initialRecovery = visibleSession == nil ? VoiceHandoff.recovery()?.recording : nil
         if visibleSession == nil, session == nil, startingVoice == nil, retryingVoice == nil,
-           endingStandby == nil, initialRecovery == nil, let standby {
+           endingStandby == nil, let standby {
             maybeAutoStartArmedVoice(in: standby)
         }
 
         var status: String?
         if let ending = endingStandby, ending.document == document { status = "正在请求结束连续听写…" }
         else if let retry = retryingVoice, retry.document == document { status = "正在请求本机重试…" }
-        else if let starting = startingVoice, starting.document == document { status = "正在请求 Yah 开始录音…" }
+        else if let starting = startingVoice, starting.document == document { status = "正在请求 YaH 开始录音…" }
         else if let message = voiceMessage, message.document == nil || message.document == document { status = message.text }
         else if visibleSession == nil, resultWaitBegan != nil, waitingForVoice?.document == document { status = "正在等待转写结果…" }
 
@@ -1224,7 +1253,11 @@ final class KeyboardController: UIInputViewController {
         if gesture.state == .began { openVoice() }
     }
 
-    private enum KeyStyle { case letter, control, space, accent, candidate }
+    private enum KeyStyle {
+        case letter, control, space, accent, candidate, preferredCandidate
+
+        var isCandidate: Bool { self == .candidate || self == .preferredCandidate }
+    }
 
     private var preferredKeyboardHeight: CGFloat {
         let pad = traitCollection.userInterfaceIdiom == .pad
@@ -1239,10 +1272,11 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func keyFont(_ style: KeyStyle) -> UIFont {
-        let base: CGFloat = style == .letter ? 22 : (style == .candidate ? 18 : 16)
+        let base: CGFloat = style == .letter ? 22 : (style.isCandidate ? 19 : 16)
         let adjusted = base + CGFloat(appearance.font.rawValue) * 2
-        let maximum: CGFloat = style == .letter ? 34 : (style == .candidate ? 28 : 25)
-        return UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: adjusted),
+        let maximum: CGFloat = style == .letter ? 34 : (style.isCandidate ? 28 : 25)
+        let weight: UIFont.Weight = style == .preferredCandidate ? .semibold : .regular
+        return UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: adjusted, weight: weight),
             maximumPointSize: maximum, compatibleWith: traitCollection)
     }
 
@@ -1254,10 +1288,16 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func updateAppearance() {
-        keyboardHeight?.constant = preferredKeyboardHeight
+        updateKeyboardHeight()
         candidatePanel.wordFont = keyFont(.candidate)
         rebuild()
         refresh()
+    }
+
+    private func updateKeyboardHeight() {
+        let statusHeight = max(36, ceil(voiceStatus.font.lineHeight * 2) + 6)
+        voiceStatusHeightConstraint?.constant = statusHeight
+        keyboardHeight?.constant = preferredKeyboardHeight + (voiceStatusRow.isHidden ? 0 : statusHeight)
     }
 
     @objc private func playKeyFeedback() {
@@ -1317,10 +1357,11 @@ final class KeyboardController: UIInputViewController {
         case .letter, .space: color = Self.keyColor
         case .control: color = Self.controlColor
         case .accent: color = Self.accentKey
-        case .candidate:
-            color = .clear
-            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 5, bottom: 0, trailing: 5)
-            config.background.backgroundInsets = .zero
+        case .candidate, .preferredCandidate:
+            color = style == .preferredCandidate ? Self.preferredCandidateFill : .clear
+            if style == .preferredCandidate { config.baseForegroundColor = YahTheme.accentUIColor }
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+            config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
         }
         config.background.backgroundColor = color
         key.configuration = config
@@ -1623,6 +1664,7 @@ final class KeyboardController: UIInputViewController {
             return String(ascii - 63)
         }.joined() : displayed
         spelling.isHidden = spelling.text?.isEmpty != false
+        toolbarHeight?.constant = spelling.isHidden ? 46 : 54
         suggestions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if !settingsPanel.isHidden { refreshSettingsPanel() }
         if composition.canPage(backward: true) {
@@ -1633,7 +1675,8 @@ final class KeyboardController: UIInputViewController {
         let native = composition.candidates
         let corrections = correctionButtons(excluding: native)
         for (i, word) in native.enumerated() {
-            suggestions.addArrangedSubview(button(word) { keyboard in
+            let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate
+            suggestions.addArrangedSubview(button(word, style: style) { keyboard in
                 if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
             })
             if i == 0 { corrections.forEach { suggestions.addArrangedSubview($0) } }

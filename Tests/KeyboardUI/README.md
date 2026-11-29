@@ -1,12 +1,12 @@
 # iOS 键盘回归测试
 
-该套件在独立 UIKit 应用的文本框中操作系统安装的 Yah 键盘，检查候选选择后的实际文本。需要 Xcode、可用的 iPhone 模拟器和 PATH 中的 XcodeGen。请使用专用模拟器，脚本会为语音跳转用例撤销该模拟器上 Yah 的麦克风权限。
+该套件在独立 UIKit 应用的文本框中操作系统安装的 YaH 键盘，检查候选选择后的实际文本。需要 Xcode、可用的 iPhone 模拟器和 PATH 中的 XcodeGen。请使用专用模拟器，脚本会为语音跳转用例撤销该模拟器上 YaH 的麦克风权限。
 
 ## 首次配置
 
 1. 启动一台 iPhone 模拟器，关闭 Simulator 菜单 **I/O → Keyboard → Connect Hardware Keyboard**。测试中的系统键盘切换器使用英文标签，建议选用英语系统。
-2. 在仓库根目录运行 `Tests/KeyboardUI/run.sh --install` 安装 Yah。在模拟器的 **Settings → General → Keyboard → Keyboards → Add New Keyboard** 中添加 **Yah**，打开 Yah 主应用一次。
-3. 在普通文本框里用地球键选中 Yah。使用内置全拼和简体开始测试。
+2. 在仓库根目录运行 `Tests/KeyboardUI/run.sh --install` 安装 YaH。在模拟器的 **Settings → General → Keyboard → Keyboards → Add New Keyboard** 中添加 **YaH**，打开 YaH 主应用一次。
+3. 在普通文本框里用地球键选中 YaH。使用内置全拼和简体开始测试。
 
 ## 运行
 
@@ -16,7 +16,7 @@ Tests/KeyboardUI/run.sh
 
 有多台模拟器时，用 `xcrun simctl list devices` 找到目标 UDID，再运行 `Tests/KeyboardUI/run.sh "$DEVICE_UDID"`。首次安装同样支持 `--install "$DEVICE_UDID"`。脚本串行运行测试。控制台会打印临时目录，可在 Xcode 打开其中的 `KeyboardUI.xcresult` 查看每一步和失败现场。
 
-只跑一个测试类可执行 `Tests/KeyboardUI/run.sh "$DEVICE_UDID" -only-testing:KeyboardUITests/SegmentEditing`。反复开发时可将 `YAH_BUILD_DIR` 和 `YAH_PACKAGE_CACHE` 分别指向自己的 Yah DerivedData 和 SwiftPM 缓存。设置 `YAH_APP_BUNDLE` 可以测试已经构建的 iOS Simulator 版 Yah.app。
+只跑一个测试类可执行 `Tests/KeyboardUI/run.sh "$DEVICE_UDID" -only-testing:KeyboardUITests/SegmentEditing`。反复开发时可将 `YAH_BUILD_DIR` 和 `YAH_PACKAGE_CACHE` 分别指向自己的 YaH DerivedData 和 SwiftPM 缓存。设置 `YAH_APP_BUNDLE` 可以测试已经构建的 iOS Simulator 版 YaH.app。
 
 ## 断言
 

@@ -38,7 +38,7 @@ final class HostReturn {
 
     private(set) var attemptInFlight = false
 
-    /// Parses the optional `host` query item of a standby URL; empty or Yah-owned values are dropped.
+    /// Parses the optional `host` query item of a standby URL; empty or YaH-owned values are dropped.
     nonisolated static func hostHint(from url: URL) -> String? {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let value = items.first(where: { $0.name == "host" })?.value,

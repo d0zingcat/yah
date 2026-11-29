@@ -2,7 +2,7 @@ import XCTest
 
 final class InputDashboardUITests: XCTestCase {
     func testSelectingChartBucketKeepsWindowLabels() {
-        let app = XCUIApplication(bundleIdentifier: "local.yah.ios")
+        let app = XCUIApplication(bundleIdentifier: "dev.d0zingcat.yah")
         app.launchArguments += ["-yahKeyboardOnboardingCompleted", "YES"]
         app.launch()
 

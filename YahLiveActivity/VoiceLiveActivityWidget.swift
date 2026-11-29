@@ -39,7 +39,7 @@ struct VoiceLiveActivityWidget: Widget {
     private var microphone: some View {
         Image(systemName: "mic.circle.fill")
             .foregroundStyle(.blue)
-            .accessibilityLabel("Yah 语音")
+            .accessibilityLabel("YaH 语音")
     }
 
     private func minimalActivity(_ state: VoiceStandbyAttributes.ContentState) -> some View {
@@ -50,7 +50,7 @@ struct VoiceLiveActivityWidget: Widget {
                 .foregroundStyle(.white)
         }
         .frame(width: 22, height: 22)
-        .accessibilityLabel("Yah 语音")
+        .accessibilityLabel("YaH 语音")
     }
 
     @ViewBuilder

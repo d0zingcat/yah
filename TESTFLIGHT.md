@@ -1,5 +1,7 @@
 # Yah iOS TestFlight 打包操作报告
 
+下文记录旧应用 `local.yah.ios` 的发布。当前 YaH 项目使用 `dev.d0zingcat.yah`，后续发布需先为新标识准备签名和 App Store Connect 应用记录。键盘和实时活动的标识分别为 `dev.d0zingcat.yah.keyboard` 和 `dev.d0zingcat.yah.liveactivity`。
+
 2026 年 11 月 27 日，从 `fe6937e` 对应的工作区重新归档 Yah iOS。主应用和键盘扩展的构建号均为 `6`。Xcode 27.2 成功导出约 109 MiB 的 IPA，签名验证通过，Apple 处理后将 `0.1 (6)` 分发到 **Yah Internal**。最终状态为 `VALID` 和 `IN_BETA_TESTING`。[App Store Connect 构建记录](https://appstoreconnect.apple.com/apps/6839642767/testflight/ios/1de3c409-1abc-4f91-893c-b649004d5776)
 
 ## 1. 确认源码、应用和构建号

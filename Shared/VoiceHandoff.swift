@@ -1,6 +1,13 @@
 import Foundation
 
 struct VoiceHandoff: Codable {
+    static let urlScheme = "dev.d0zingcat.yah.voice"
+
+    static func ownsBundleIdentifier(_ identifier: String) -> Bool {
+        identifier == "dev.d0zingcat.yah" || identifier.hasPrefix("dev.d0zingcat.yah.")
+            || identifier.hasPrefix("local.yah.")
+    }
+
     let id: UUID
     let text: String
     let expires: Date
@@ -26,7 +33,7 @@ struct VoiceHandoff: Codable {
     }
 
     @MainActor static func acceptKeyboardLink(_ url: URL) -> Bool {
-        guard url.scheme == "local-yah-voice", ["start", "standby", "resume"].contains(url.host),
+        guard url.scheme == urlScheme, ["start", "standby", "resume"].contains(url.host),
               let ticket = UUID(uuidString: url.lastPathComponent), ticket == keyboardTicket() else { return false }
         do { try issueKeyboardTicket(); return true }
         catch { return false }
@@ -165,7 +172,7 @@ enum VoicePrompt {
               settings.alertSetting == .enabled || settings.notificationCenterSetting == .enabled else { return false }
         let content = UNMutableNotificationContent()
         content.title = "开始本次语音输入"
-        content.body = "点此打开 Yah 并录音，然后返回原输入框。"
+        content.body = "点此打开 YaH 并录音，然后返回原输入框。"
         content.userInfo = ["requestedAt": Date().timeIntervalSince1970]
         try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
         return true

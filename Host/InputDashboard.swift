@@ -102,7 +102,7 @@ struct InputDashboardView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
-                    Text("Yah")
+                    Text("YaH")
                         .font(.system(.largeTitle, design: .default).weight(.bold))
                         .foregroundStyle(.primary)
                         .padding(.top, 8)
@@ -181,7 +181,7 @@ struct InputDashboardView: View {
                         .foregroundStyle(keyboardActivated ? Color.green : InputDashboardPalette.accent)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(keyboardActivated ? "Yah 键盘已启用" : "尚未检测到 Yah 键盘")
+                    Text(keyboardActivated ? "YaH 键盘已启用" : "尚未检测到 YaH 键盘")
                         .font(.system(.headline, design: .default).weight(.semibold))
                         .foregroundStyle(.primary)
                     Text(keyboardActivated ? "可以开始记录你的输入" : "请先在系统键盘设置中启用")

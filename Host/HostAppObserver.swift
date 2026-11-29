@@ -7,7 +7,7 @@ import os
 final class HostAppObserver: NSObject {
     static let shared = HostAppObserver()
 
-    private static let logger = Logger(subsystem: "local.yah.ios", category: "HostAppObserver")
+    private static let logger = Logger(subsystem: "dev.d0zingcat.yah", category: "HostAppObserver")
     private static let ignoredBundleIDs: Set<String> = [
         "com.apple.springboard", "com.apple.ScreenshotServicesService", "com.apple.InputUI"
     ]
@@ -22,7 +22,7 @@ final class HostAppObserver: NSObject {
     /// Pure filter for bundle IDs that can never be the app the user came from.
     nonisolated static func isAcceptable(_ bundleID: String) -> Bool {
         !bundleID.isEmpty
-            && !bundleID.hasPrefix("local.yah.")
+            && !VoiceHandoff.ownsBundleIdentifier(bundleID)
             && !ignoredBundleIDs.contains(bundleID)
             && !bundleID.contains(".keyboard")
     }

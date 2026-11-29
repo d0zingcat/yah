@@ -17,11 +17,11 @@ class KeyboardUITest: XCTestCase {
             let globe = host.buttons["Next keyboard"]
             if globe.exists {
                 globe.press(forDuration: 1)
-                let entry = host.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", "Yah")).firstMatch
+                let entry = host.cells.containing(NSPredicate(format: "label CONTAINS[c] %@", "YaH")).firstMatch
                 if entry.exists { entry.tap() }
             }
         }
-        XCTAssertTrue(settings.waitForExistence(timeout: 4), "Add Yah under Settings → General → Keyboard → Keyboards and select it in the host.")
+        XCTAssertTrue(settings.waitForExistence(timeout: 4), "Add YaH under Settings → General → Keyboard → Keyboards and select it in the host.")
         // A previous test or manual run may have left another scheme or region selected.
         settings.tap()
         host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输入方案")).firstMatch.tap()

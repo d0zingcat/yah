@@ -144,7 +144,7 @@
 			<key>lastKnownFileType</key>
 			<string>wrapper.application</string>
 			<key>path</key>
-			<string>YahMac.app</string>
+			<string>YaHMac.app</string>
 			<key>sourceTree</key>
 			<string>BUILT_PRODUCTS_DIR</string>
 		</dict>
@@ -197,9 +197,9 @@
 					<string>-lc++</string>
 				</array>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
-				<string>local.yah.inputmethod.mac</string>
+				<string>dev.d0zingcat.yah.inputmethod.mac</string>
 				<key>PRODUCT_NAME</key>
-				<string>YahMac</string>
+				<string>YaHMac</string>
 				<key>SDKROOT</key>
 				<string>macosx</string>
 				<key>SWIFT_VERSION</key>
@@ -230,9 +230,9 @@
 					<string>-lc++</string>
 				</array>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
-				<string>local.yah.inputmethod.mac</string>
+				<string>dev.d0zingcat.yah.inputmethod.mac</string>
 				<key>PRODUCT_NAME</key>
-				<string>YahMac</string>
+				<string>YaHMac</string>
 				<key>SDKROOT</key>
 				<string>macosx</string>
 				<key>SWIFT_VERSION</key>
@@ -274,14 +274,14 @@
 			<key>isa</key>
 			<string>PBXNativeTarget</string>
 			<key>name</key>
-			<string>YahMac</string>
+			<string>YaHMac</string>
 			<key>packageProductDependencies</key>
 			<array>
 				<string>000000000000000000000028</string>
 				<string>000000000000000000000029</string>
 			</array>
 			<key>productName</key>
-			<string>YahMac</string>
+			<string>YaHMac</string>
 			<key>productReference</key>
 			<string>000000000000000000000005</string>
 			<key>productType</key>
@@ -357,7 +357,7 @@
 					<string>-lc++</string>
 				</array>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
-				<string>local.yah.ios.keyboard</string>
+				<string>dev.d0zingcat.yah.keyboard</string>
 				<key>PRODUCT_NAME</key>
 				<string>Keyboard</string>
 				<key>SDKROOT</key>
@@ -398,7 +398,7 @@
 					<string>-lc++</string>
 				</array>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
-				<string>local.yah.ios.keyboard</string>
+				<string>dev.d0zingcat.yah.keyboard</string>
 				<key>PRODUCT_NAME</key>
 				<string>Keyboard</string>
 				<key>SDKROOT</key>
@@ -468,7 +468,7 @@
 			<key>lastKnownFileType</key>
 			<string>wrapper.application</string>
 			<key>path</key>
-			<string>Yah.app</string>
+			<string>YaH.app</string>
 			<key>sourceTree</key>
 			<string>BUILT_PRODUCTS_DIR</string>
 		</dict>
@@ -563,9 +563,9 @@
 					<string>-lc++</string>
 				</array>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
-				<string>local.yah.ios</string>
+				<string>dev.d0zingcat.yah</string>
 				<key>PRODUCT_NAME</key>
-				<string>Yah</string>
+				<string>YaH</string>
 				<key>SDKROOT</key>
 				<string>iphoneos</string>
 				<key>SWIFT_OBJC_BRIDGING_HEADER</key>
@@ -598,9 +598,9 @@
 					<string>-lc++</string>
 				</array>
 				<key>PRODUCT_BUNDLE_IDENTIFIER</key>
-				<string>local.yah.ios</string>
+				<string>dev.d0zingcat.yah</string>
 				<key>PRODUCT_NAME</key>
-				<string>Yah</string>
+				<string>YaH</string>
 				<key>SDKROOT</key>
 				<string>iphoneos</string>
 				<key>SWIFT_OBJC_BRIDGING_HEADER</key>
@@ -650,14 +650,14 @@
 			<key>isa</key>
 			<string>PBXNativeTarget</string>
 			<key>name</key>
-			<string>Yah</string>
+			<string>YaH</string>
 			<key>packageProductDependencies</key>
 			<array>
 				<string>000000000000000000000076</string>
 				<string>000000000000000000000077</string>
 			</array>
 			<key>productName</key>
-			<string>Yah</string>
+			<string>YaH</string>
 			<key>productReference</key>
 			<string>000000000000000000000015</string>
 			<key>productType</key>
@@ -1306,7 +1306,7 @@
 				<key>DEVELOPMENT_TEAM</key><string>8ZT5SZDD42</string>
 				<key>INFOPLIST_FILE</key><string>YahLiveActivity/Info.plist</string>
 				<key>IPHONEOS_DEPLOYMENT_TARGET</key><string>16.2</string>
-				<key>PRODUCT_BUNDLE_IDENTIFIER</key><string>local.yah.ios.liveactivity</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key><string>dev.d0zingcat.yah.liveactivity</string>
 				<key>PRODUCT_NAME</key><string>YahLiveActivity</string>
 				<key>SDKROOT</key><string>iphoneos</string>
 				<key>SKIP_INSTALL</key><string>YES</string>
@@ -1326,7 +1326,7 @@
 				<key>DEVELOPMENT_TEAM</key><string>8ZT5SZDD42</string>
 				<key>INFOPLIST_FILE</key><string>YahLiveActivity/Info.plist</string>
 				<key>IPHONEOS_DEPLOYMENT_TARGET</key><string>16.2</string>
-				<key>PRODUCT_BUNDLE_IDENTIFIER</key><string>local.yah.ios.liveactivity</string>
+				<key>PRODUCT_BUNDLE_IDENTIFIER</key><string>dev.d0zingcat.yah.liveactivity</string>
 				<key>PRODUCT_NAME</key><string>YahLiveActivity</string>
 				<key>SDKROOT</key><string>iphoneos</string>
 				<key>SKIP_INSTALL</key><string>YES</string>

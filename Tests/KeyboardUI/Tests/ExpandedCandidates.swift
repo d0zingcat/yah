@@ -20,6 +20,7 @@ final class ExpandedCandidates: KeyboardUITest {
 
         type("nihao")
         XCTAssertFalse(microphone.exists)
+        XCTAssertEqual(expand.frame.midY, host.buttons["你好"].firstMatch.frame.midY, accuracy: 2)
         tap("你好")
         XCTAssertEqual(field.value as? String, "你好")
         XCTAssertTrue(microphone.waitForExistence(timeout: 4))
