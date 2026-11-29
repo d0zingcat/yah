@@ -737,8 +737,12 @@ private struct VoiceSetupView: View {
                 throw VoiceTranscriptionError.missingAPIKey
             }
             if stored != configuration {
-                reportFailure("请先保存修改后的语音配置。")
-                return
+                if forKeyboard || requestedID != nil {
+                    show("使用已保存的语音配置；设置页有未保存的修改。", succeeded: true)
+                } else {
+                    reportFailure("请先保存修改后的语音配置。")
+                    return
+                }
             }
             draft = ""
             recorder.configurePreview { text, _ in
