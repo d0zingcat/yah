@@ -52,10 +52,7 @@ final class KeyboardController: UIInputViewController {
     private var cursorAnchor: CGFloat = 0
     private let spelling = UILabel()
 
-    private let stopVoice = UIButton(type: .system)
-    private let recordingPreview = KeyboardRecordingPreview()
     private let voicePanel = KeyboardVoicePanel()
-    private var revealedPreview: (recording: UUID, document: UUID)?
     private var voiceTimer: Timer?
     private var voiceStateToken: Int32?
     private var waitingForVoice: (recording: UUID, document: UUID)?
@@ -372,25 +369,6 @@ final class KeyboardController: UIInputViewController {
         insertVoice.addAction(UIAction { [weak self] _ in
             if let item = VoiceHandoff.pending() { self?.insertPendingVoice(item) }
         }, for: .touchUpInside)
-        stopVoice.tintColor = .systemRed
-        stopVoice.setImage(UIImage(systemName: "stop.fill"), for: .normal)
-        stopVoice.titleLabel?.font = .preferredFont(forTextStyle: .callout)
-        stopVoice.titleLabel?.adjustsFontForContentSizeCategory = true
-        stopVoice.titleLabel?.adjustsFontSizeToFitWidth = true
-        stopVoice.isHidden = true
-        stopVoice.setContentHuggingPriority(.required, for: .horizontal)
-        stopVoice.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let stopWidth = stopVoice.widthAnchor.constraint(greaterThanOrEqualToConstant: 64)
-        stopWidth.priority = UILayoutPriority(999)
-        stopWidth.isActive = true
-        recordingPreview.isHidden = true
-        recordingPreview.addAction(UIAction { [weak self] _ in
-            guard let self, let session = VoiceHandoff.activeRecording(), !session.transcribing,
-                  VoiceDelivery.origin(for: session.id) == nil, let document = currentDocumentID else { return }
-            revealedPreview = (session.id, document)
-            updateVoiceHandoff()
-        }, for: .touchUpInside)
-        stopVoice.addAction(UIAction { [weak self] _ in self?.stopActiveVoice() }, for: .touchUpInside)
         settingsButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
         settingsButton.setContentHuggingPriority(.required, for: .horizontal)
         settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -420,15 +398,12 @@ final class KeyboardController: UIInputViewController {
                 updateCandidateToggle()
             } else { closeCandidates() }
         }, for: .touchUpInside)
-        let toolbar = UIStackView(arrangedSubviews: [settingsButton, header, expandCandidates, recordingPreview, stopVoice, insertVoice, voiceLink.view])
+        let toolbar = UIStackView(arrangedSubviews: [settingsButton, header, expandCandidates, insertVoice, voiceLink.view])
         toolbar.spacing = 4
         toolbar.isLayoutMarginsRelativeArrangement = true
         toolbar.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
         voiceLink.didMove(toParent: self)
         mainToolbar = toolbar
-        let previewWidth = recordingPreview.widthAnchor.constraint(equalTo: toolbar.widthAnchor, multiplier: 0.40)
-        previewWidth.priority = .defaultHigh
-        previewWidth.isActive = true
         toolbar.heightAnchor.constraint(equalToConstant: 46).isActive = true
         stack.addArrangedSubview(toolbar)
         voiceStatus.font = .preferredFont(forTextStyle: .caption1)
@@ -491,7 +466,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func stopActiveVoice() {
-        guard let session = VoiceHandoff.activeRecording(), !session.transcribing else {
+        guard textDocumentProxy.isSecureTextEntry != true, let session = VoiceHandoff.activeRecording(), !session.transcribing else {
             updateVoiceHandoff()
             return
         }
@@ -669,7 +644,8 @@ final class KeyboardController: UIInputViewController {
         let ownsStarting = startingVoice?.document == document
         let ownsSession = visibleSession.map { VoiceDelivery.origin(for: $0.id) == document } ?? false
         let ownsWaiting = visibleSession == nil && resultWaitBegan != nil && waitingForVoice?.document == document
-        let showVoicePanel = document != nil && (ownsStarting || ownsSession || ownsWaiting)
+        let showVoicePanel = document != nil && textDocumentProxy.isSecureTextEntry != true
+            && (ownsStarting || visibleSession != nil || ownsWaiting)
 
         voiceStatus.text = status
         voiceStatus.isHidden = status == nil || showVoicePanel
@@ -677,23 +653,20 @@ final class KeyboardController: UIInputViewController {
         voiceRetry.isHidden = voiceStatusRow.isHidden || retryingVoice != nil || startingVoice != nil
             || visibleSession != nil || VoiceHandoff.recovery() == nil
 
-        if revealedPreview?.recording != visibleSession?.id || revealedPreview?.document != document { revealedPreview = nil }
-
         if showVoicePanel {
             closeCandidates()
             closeSettings()
             mainToolbar?.isHidden = true
             rows.isHidden = true
             voicePanel.isHidden = false
-            stopVoice.isHidden = true
-            recordingPreview.clear()
             if let s = visibleSession {
                 let stopping = stoppingVoice?.recording == s.id
                 let capturing = !s.transcribing && !stopping
                 let snapshot = capturing ? s.currentPreview : nil
+                let listeningTitle = ownsSession ? "再次轻触结束" : "轻触结束并输入到此处"
                 voicePanel.renderDirect(
-                    title: capturing ? "再次轻触结束" : "正在识别…",
-                    message: capturing ? (snapshot?.text ?? "") : "",
+                    title: capturing ? listeningTitle : "正在识别…",
+                    message: ownsSession ? (snapshot?.text ?? "") : "",
                     levels: snapshot?.levels ?? [],
                     mode: capturing ? .listening : .finishing,
                     actionTitle: capturing ? "完成" : nil
@@ -719,22 +692,6 @@ final class KeyboardController: UIInputViewController {
             voicePanel.isHidden = true
             mainToolbar?.isHidden = false
             rows.isHidden = !candidatePanel.isHidden || !settingsPanel.isHidden
-            stopVoice.isHidden = visibleSession == nil
-            if let s = visibleSession {
-                let stopping = stoppingVoice?.recording == s.id
-                let capturing = !s.transcribing && !stopping
-                stopVoice.setTitle(s.transcribing ? " 转写中" : stopping ? " 停止中" : " 停止", for: .normal)
-                stopVoice.isEnabled = capturing
-                stopVoice.accessibilityLabel = s.transcribing ? "正在转写" : stopping ? "正在停止" : "停止录音并输入"
-                if capturing {
-                    let snapshot = s.currentPreview
-                    let origin = waitingForVoice?.recording == s.id ? waitingForVoice?.document : nil
-                    let visible = document != nil && (origin == document || (origin == nil && revealedPreview?.recording == s.id))
-                    let canReveal = origin == nil && document != nil && !visible && snapshot?.text.isEmpty == false
-                    recordingPreview.show(text: visible ? snapshot?.text : nil, levels: snapshot?.levels ?? [],
-                                          seconds: max(0, Int(now.timeIntervalSince(s.started))), canReveal: canReveal)
-                } else { recordingPreview.clear() }
-            } else { recordingPreview.clear() }
         }
 
         // A newer result from another field can replace the shared latest pointer.
@@ -828,8 +785,6 @@ final class KeyboardController: UIInputViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         isKeyboardVisible = false
-        recordingPreview.clear()
-        revealedPreview = nil
         contextualRanking?.clear()
         composition.updateContextualOrder(nil)
         closeCandidates()
@@ -1667,218 +1622,6 @@ final class KeyboardController: UIInputViewController {
 }
 
 /// Keeps the candidate scroll view and the stop target independently accessible.
-private final class KeyboardRecordingPreview: UIControl {
-    private let draft = UILabel()
-    private let elapsed = UILabel()
-    private let meter = KeyboardLevelMeter()
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isAccessibilityElement = true
-        accessibilityIdentifier = "voice-live-preview"
-        draft.font = .preferredFont(forTextStyle: .subheadline)
-        draft.adjustsFontForContentSizeCategory = true
-        draft.textColor = .label
-        draft.lineBreakMode = .byTruncatingHead
-        elapsed.font = .monospacedDigitSystemFont(ofSize: UIFont.preferredFont(forTextStyle: .caption1).pointSize, weight: .medium)
-        elapsed.adjustsFontForContentSizeCategory = true
-        elapsed.textColor = .secondaryLabel
-        elapsed.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let details = UIStackView(arrangedSubviews: [meter, elapsed])
-        details.spacing = 5
-        details.alignment = .center
-        let contents = UIStackView(arrangedSubviews: [draft, details])
-        contents.axis = .vertical
-        contents.spacing = 2
-        contents.isUserInteractionEnabled = false
-        contents.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(contents)
-        NSLayoutConstraint.activate([
-            contents.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3),
-            contents.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3),
-            contents.centerYAnchor.constraint(equalTo: centerYAnchor),
-            meter.heightAnchor.constraint(equalToConstant: 15)
-        ])
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func show(text: String?, levels: [Float], seconds: Int, canReveal: Bool) {
-        let trimmed = text?.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let time = String(format: "%d:%02d", seconds / 60, seconds % 60)
-        draft.text = canReveal ? "查看草稿" : String(trimmed.suffix(32))
-        draft.textColor = canReveal ? .link : .label
-        draft.isHidden = !canReveal && trimmed.isEmpty
-        elapsed.superview?.isHidden = !draft.isHidden && traitCollection.preferredContentSizeCategory.isAccessibilityCategory
-        elapsed.text = time
-        meter.isListening = true
-        meter.show(levels, reduceMotion: UIAccessibility.isReduceMotionEnabled)
-        isUserInteractionEnabled = canReveal
-        accessibilityTraits = canReveal ? [.button] : [.staticText]
-        accessibilityLabel = canReveal ? "查看本段听写草稿" : "听写预览"
-        accessibilityHint = canReveal ? "在当前输入框显示草稿" : nil
-        accessibilityValue = [trimmed, "已录音 " + time, meter.levelDescription].filter { !$0.isEmpty }.joined(separator: "，")
-        isHidden = false
-    }
-
-    func clear() {
-        guard !isHidden else { return }
-        isHidden = true
-        draft.text = nil
-        elapsed.text = nil
-        accessibilityValue = nil
-        accessibilityHint = nil
-        meter.isListening = false
-        meter.show([], reduceMotion: true)
-    }
-}
-
-private final class KeyboardLevelMeter: UIView {
-    private var targetLevels: [Float] = []
-    private var displayLevels: [CGFloat] = Array(repeating: 0, count: 21)
-    private var reduceMotion = false
-    private var displayLink: CADisplayLink?
-    private var phase: CGFloat = 0
-    var barColor: UIColor = YahTheme.accentUIColor
-    var minimumBarHeight: CGFloat = 4
-    var showIdleBars = false
-    var isListening = false {
-        didSet { updateDisplayLink() }
-    }
-    var levelDescription: String {
-        guard let level = targetLevels.last else { return "尚无音量数据" }
-        if level < 0.05 { return "安静" }
-        return level < 0.5 ? "音量较低" : "音量较高"
-    }
-
-    func show(_ samples: [Float], reduceMotion: Bool) {
-        self.reduceMotion = reduceMotion
-        targetLevels = samples
-        if reduceMotion || !isListening {
-            syncDisplayLevelsImmediately()
-            setNeedsDisplay()
-        } else {
-            updateDisplayLink()
-            setNeedsDisplay()
-        }
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = false
-        isAccessibilityElement = false
-        contentMode = .redraw
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    deinit {
-        displayLink?.invalidate()
-    }
-
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        updateDisplayLink()
-    }
-
-    override var isHidden: Bool {
-        didSet { updateDisplayLink() }
-    }
-
-    private func updateDisplayLink() {
-        let shouldRun = window != nil && !isHidden && isListening && !reduceMotion
-        if shouldRun {
-            if displayLink == nil {
-                let link = CADisplayLink(target: self, selector: #selector(stepAnimation))
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-                link.add(to: .main, forMode: .common)
-                displayLink = link
-            }
-        } else {
-            displayLink?.invalidate()
-            displayLink = nil
-        }
-    }
-
-    private func sampledTargets(count: Int) -> [CGFloat] {
-        guard !targetLevels.isEmpty else {
-            return Array(repeating: 0, count: count)
-        }
-        let recent = Array(targetLevels.suffix(12))
-        let mid = CGFloat(count - 1) / 2
-        return (0..<count).map { index in
-            let distance = abs(CGFloat(index) - mid) / max(1, mid)
-            let sampleIndex = min(recent.count - 1, max(0, Int((1 - distance) * CGFloat(recent.count - 1))))
-            let raw = CGFloat(recent[sampleIndex])
-            let envelope = 0.45 + 0.55 * cos(distance * .pi * 0.5)
-            return min(1, max(0, raw * envelope))
-        }
-    }
-
-    private func syncDisplayLevelsImmediately() {
-        let targets = sampledTargets(count: displayLevels.count)
-        displayLevels = targets
-    }
-
-    @objc private func stepAnimation() {
-        phase += 0.10
-        let count = displayLevels.count
-        let targets = sampledTargets(count: count)
-        let peak = targetLevels.suffix(4).max() ?? 0
-        let mid = CGFloat(count - 1) / 2
-        for i in 0..<count {
-            let distance = abs(CGFloat(i) - mid) / max(1, mid)
-            let envelope = 0.4 + 0.6 * cos(distance * .pi * 0.5)
-            // Subtle organic breathing when quiet, lively response when speaking.
-            let breath = (0.08 + 0.06 * sin(phase + CGFloat(i) * 0.45)) * envelope
-            let activeWave = peak > 0.03 ? (0.08 * sin(phase * 2.1 + CGFloat(i) * 0.7) * CGFloat(peak) * envelope) : 0
-            let desired = min(1, max(breath, targets[i] + activeWave))
-            let smoothing: CGFloat = desired > displayLevels[i] ? 0.34 : 0.18
-            displayLevels[i] += (desired - displayLevels[i]) * smoothing
-        }
-        setNeedsDisplay()
-    }
-
-    override func draw(_ rect: CGRect) {
-        let mid = bounds.midY
-        if targetLevels.isEmpty && !isListening {
-            if showIdleBars {
-                barColor.withAlphaComponent(0.22).setFill()
-                let count = displayLevels.count
-                let slot = bounds.width / CGFloat(count)
-                let width = min(3.5, max(2, slot * 0.42))
-                for index in 0..<count {
-                    let h = minimumBarHeight
-                    let x = (CGFloat(index) + 0.5) * slot - width / 2
-                    UIBezierPath(roundedRect: CGRect(x: x, y: mid - h / 2, width: width, height: h), cornerRadius: width / 2).fill()
-                }
-            } else {
-                UIColor.tertiaryLabel.setFill()
-                UIBezierPath(roundedRect: CGRect(x: 0, y: mid - 0.5, width: bounds.width, height: 1), cornerRadius: 0.5).fill()
-            }
-            return
-        }
-        if reduceMotion {
-            let band = max(0.12, (CGFloat(targetLevels.last ?? 0) * 4).rounded() / 4)
-            barColor.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 0, y: mid - 2.5, width: bounds.width * band, height: 5), cornerRadius: 2.5).fill()
-            return
-        }
-        let count = displayLevels.count
-        let slot = bounds.width / CGFloat(count)
-        let width = min(3.5, max(2, slot * 0.42))
-        let maxHeight = max(minimumBarHeight, bounds.height - 4)
-        for index in 0..<count {
-            let level = displayLevels[index]
-            let height = max(minimumBarHeight, minimumBarHeight + level * (maxHeight - minimumBarHeight))
-            let alpha = 0.35 + 0.65 * min(1, level * 1.4)
-            barColor.withAlphaComponent(alpha).setFill()
-            let x = (CGFloat(index) + 0.5) * slot - width / 2
-            UIBezierPath(roundedRect: CGRect(x: x, y: mid - height / 2, width: width, height: height), cornerRadius: width / 2).fill()
-        }
-    }
-}
-
 private final class KeyboardOrbWaveformView: UIView {
     private var targetLevels: [Float] = []
     private var displayLevels: [CGFloat] = Array(repeating: 0.12, count: 7)
