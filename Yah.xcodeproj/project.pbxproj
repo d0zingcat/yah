@@ -19,6 +19,24 @@
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
+		<key>F40000000000000000000001</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>sourcecode.swift</string>
+			<key>path</key><string>Host/HostAppObserver.swift</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F40000000000000000000002</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F40000000000000000000001</string></dict>
+		<key>F40000000000000000000003</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>sourcecode.swift</string>
+			<key>path</key><string>Host/HostReturn.swift</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F40000000000000000000004</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F40000000000000000000003</string></dict>
 		<key>F30000000000000000000001</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
@@ -478,6 +496,8 @@
 				<string>F30000000000000000000002</string>
 				<string>F30000000000000000000004</string>
 				<string>F30000000000000000000007</string>
+				<string>F40000000000000000000002</string>
+				<string>F40000000000000000000004</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -673,6 +693,8 @@
 				<string>F30000000000000000000001</string>
 				<string>F30000000000000000000003</string>
 				<string>F30000000000000000000006</string>
+				<string>F40000000000000000000001</string>
+				<string>F40000000000000000000003</string>
 				<string>F20000000000000000000001</string>
 				<string>F20000000000000000000002</string>
 				<string>F20000000000000000000003</string>
