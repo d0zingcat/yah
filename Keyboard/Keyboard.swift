@@ -71,6 +71,9 @@ final class KeyboardController: UIInputViewController {
     private let voiceStatusRow = UIStackView()
     private weak var mainToolbar: UIView?
     private let insertVoice = UIButton(type: .system)
+    private var canInsertVoice = false {
+        didSet { updateVoiceVisibility() }
+    }
     private var voiceLaunchCheck: Task<Void, Never>?
     private lazy var voiceLink = UIHostingController(rootView: KeyboardVoiceLink(
         onRequest: { [weak self] in self?.requestVoiceURL() },
@@ -279,6 +282,13 @@ final class KeyboardController: UIInputViewController {
         let symbol = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
         expandCandidates.setImage(UIImage(systemName: closed ? "chevron.down" : "chevron.up", withConfiguration: symbol), for: .normal)
         expandCandidates.tintColor = .secondaryLabel
+    }
+
+    private func updateVoiceVisibility() {
+        let isComposing = !composition.spelling.isEmpty
+        voiceLink.view.isHidden = isComposing
+        insertVoice.isHidden = isComposing || !canInsertVoice
+        voiceStatusRow.isHidden = isComposing || voiceStatus.isHidden
     }
 
     private enum Scheme: String, CaseIterable {
@@ -663,8 +673,8 @@ final class KeyboardController: UIInputViewController {
 
         voiceStatus.text = status
         voiceStatus.isHidden = status == nil || showVoicePanel
-        voiceStatusRow.isHidden = voiceStatus.isHidden
-        voiceRetry.isHidden = voiceStatusRow.isHidden || retryingVoice != nil || startingVoice != nil
+        updateVoiceVisibility()
+        voiceRetry.isHidden = voiceStatus.isHidden || retryingVoice != nil || startingVoice != nil
             || visibleSession != nil || VoiceHandoff.recovery() == nil
 
         if showVoicePanel {
@@ -719,24 +729,24 @@ final class KeyboardController: UIInputViewController {
             }
         }
         guard let item = pending, visibleSession?.id != item.recordingID || visibleSession == nil,
-              !VoiceDelivery.wasInserted(item.id) else { insertVoice.isHidden = true; return }
+              !VoiceDelivery.wasInserted(item.id) else { canInsertVoice = false; return }
         let origin = item.recordingID.flatMap(VoiceDelivery.origin)
         if let origin, origin == document, viewIfLoaded?.window != nil {
             insertPendingVoice(item)
             return
         }
-        insertVoice.isHidden = origin != nil || document == nil
+        canInsertVoice = origin == nil && document != nil
     }
 
     private func insertPendingVoice(_ item: VoiceHandoff, explicitlyHere: Bool = false) {
         guard viewIfLoaded?.window != nil, let document = currentDocumentID, item.expires > Date() else { return }
         if !explicitlyHere, let recording = item.recordingID, VoiceDelivery.bind(recording, to: document) != document { return }
-        guard VoiceDelivery.claim(item.id) else { insertVoice.isHidden = true; return }
+        guard VoiceDelivery.claim(item.id) else { canInsertVoice = false; return }
         if waitingForVoice?.recording == item.recordingID { waitingForVoice = nil; resultWaitBegan = nil }
         finishComposition()
         textDocumentProxy.insertText(item.text)
         InputStatisticsStore.record(item.text, as: .voice)
-        insertVoice.isHidden = true
+        canInsertVoice = false
         playKeyFeedback()
         refresh()
         updateVoiceHandoff()
@@ -1605,6 +1615,7 @@ final class KeyboardController: UIInputViewController {
         if composition.spelling.isEmpty { closeCandidates() } else { closeSettings() }
         updateCandidateToggle()
         updateSettingsToggle()
+        updateVoiceVisibility()
         updateReturnTitle()
         let displayed = composition.displaySpelling
         spelling.text = nineKeys ? displayed.map { key in

@@ -12,10 +12,8 @@ class KeyboardUITest: XCTestCase {
     }
 
     func selectYahKeyboard() {
-        // A previous test or manual run may have left another scheme or region selected.
-        let modes = host.buttons.matching(NSPredicate(format: "label MATCHES %@", "(全拼|九宫格|小鹤双拼|自然码双拼)(·[繁台港])?"))
-        let mode = modes.firstMatch
-        if !mode.waitForExistence(timeout: 2) {
+        let settings = host.buttons["keyboard-settings-toggle"]
+        if !settings.waitForExistence(timeout: 2) {
             let globe = host.buttons["Next keyboard"]
             if globe.exists {
                 globe.press(forDuration: 1)
@@ -23,17 +21,15 @@ class KeyboardUITest: XCTestCase {
                 if entry.exists { entry.tap() }
             }
         }
-        XCTAssertTrue(mode.waitForExistence(timeout: 4), "Add Yah under Settings → General → Keyboard → Keyboards and select it in the host.")
-        if !mode.label.hasPrefix("全拼") {
-            mode.tap()
-            tap("全拼")
-        }
-        if mode.label != "全拼" {
-            mode.tap()
-            tap("输出字形")
-            tap("简体")
-        }
-        if host.buttons["中"].exists { tap("中") }
+        XCTAssertTrue(settings.waitForExistence(timeout: 4), "Add Yah under Settings → General → Keyboard → Keyboards and select it in the host.")
+        // A previous test or manual run may have left another scheme or region selected.
+        settings.tap()
+        host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输入方案")).firstMatch.tap()
+        tap("全拼")
+        tap("返回")
+        host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输出字形")).firstMatch.tap()
+        tap("简体")
+        tap("完成")
     }
 
     func tap(_ label: String) {

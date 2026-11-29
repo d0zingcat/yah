@@ -5,6 +5,26 @@ final class ExpandedCandidates: KeyboardUITest {
         host.descendants(matching: .any).matching(identifier: "candidate-grid-word")
     }
 
+    func testVoiceButtonYieldsCandidateSpaceDuringComposition() {
+        let microphone = host.buttons["keyboard-direct-voice"]
+        XCTAssertTrue(microphone.waitForExistence(timeout: 4))
+        let microphoneFrame = microphone.frame
+
+        type("n")
+        XCTAssertFalse(microphone.exists)
+        let expand = host.buttons["展开候选"]
+        XCTAssertTrue(expand.isHittable)
+        XCTAssertGreaterThan(expand.frame.minX, microphoneFrame.minX)
+        tap("退格")
+        XCTAssertTrue(microphone.waitForExistence(timeout: 4))
+
+        type("nihao")
+        XCTAssertFalse(microphone.exists)
+        tap("你好")
+        XCTAssertEqual(field.value as? String, "你好")
+        XCTAssertTrue(microphone.waitForExistence(timeout: 4))
+    }
+
     func testFilterCollapseAndCommitTwoCharacters() {
         type("nihao")
         host.buttons["展开候选"].tap()
