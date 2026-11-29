@@ -9,6 +9,11 @@ import ActivityKit
 @main
 struct YahApp: App {
     @UIApplicationDelegateAdaptor(VoiceNotifications.self) private var notifications
+
+    init() {
+        HostAppObserver.shared.start()
+    }
+
     var body: some Scene {
         WindowGroup {
             YahRootView()
@@ -324,6 +329,9 @@ private struct VoiceSetupView: View {
         }
     }
     @State private var handoffOverlay: StandbyHandoffOverlay.State?
+    @State private var returnHints: [UUID: String] = [:]
+    @State private var returnTask: Task<Void, Never>?
+    @AppStorage("autoReturnToHostApp") private var autoReturnToHostApp = true
     @State private var requestedRecovery: UUID?
     @State private var pendingSpeech: PendingSpeech?
     @State private var startTask: Task<Void, Never>?
@@ -347,6 +355,9 @@ private struct VoiceSetupView: View {
                         Text("3 分钟（免跳转）").tag(3)
                         Text("10 分钟（免跳转）").tag(10)
                     }
+                    Toggle("开始后自动返回原应用", isOn: $autoReturnToHostApp)
+                    Text("支持微信、信息、备忘录等常用应用；其他应用请点左上角返回。")
+                        .font(.footnote).foregroundStyle(.secondary)
                     if let active = standby.session {
                         HStack {
                             Label("连续听写已开启", systemImage: "mic.fill").foregroundStyle(YahTheme.accent)
@@ -500,6 +511,8 @@ private struct VoiceSetupView: View {
                     state: handoffOverlay,
                     standbyMinutes: standbyMinutes,
                     onStayInApp: {
+                        returnTask?.cancel()
+                        returnTask = nil
                         self.handoffOverlay = nil
                         VoiceHandoff.clearArmedStart(sessionID: standby.session?.id)
                     },
@@ -533,6 +546,7 @@ private struct VoiceSetupView: View {
             } else {
                 launchID = UUID()
             }
+            if let hint = HostReturn.hostHint(from: url) { returnHints[launchID] = hint }
             if VoiceHandoff.acceptKeyboardLink(url) {
                 _ = VoiceHandoff.takeStandbyLaunch()
                 voiceLaunch.standbyLaunch = launchID
@@ -613,6 +627,13 @@ private struct VoiceSetupView: View {
         try? VoiceHandoff.publishArmedStart(launchID: launchID, sessionID: sessionID)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         handoffOverlay = .ready(launchID: launchID, expires: expires)
+        returnTask?.cancel()
+        let hint = returnHints.removeValue(forKey: launchID)
+        returnTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            _ = await HostReturn.shared.returnToHost(hint: hint)
+        }
         show("语音待机已开启。返回原输入框后将自动开始识别。", succeeded: true)
     }
 

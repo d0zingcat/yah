@@ -170,9 +170,23 @@ final class KeyboardController: UIInputViewController {
         standbyLaunch = (launchID, now.addingTimeInterval(30))
         singleSource = (document, now)
         scheduleVoiceLaunchCheck()
-        return URL(string: "local-yah-voice://standby/")!
+        let base = URL(string: "local-yah-voice://standby/")!
             .appendingPathComponent(launchID.uuidString)
             .appendingPathComponent(VoiceHandoff.keyboardTicket()?.uuidString ?? "setup")
+        guard let host = hostBundleIDHint(), var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return base
+        }
+        components.queryItems = [URLQueryItem(name: "host", value: host)]
+        return components.url ?? base
+    }
+
+    /// Best-effort read of the host app's bundle ID (iOS 26.3 and earlier). Absent, null, or Yah-owned values are nil.
+    private func hostBundleIDHint() -> String? {
+        let key = "_hostBundleID"
+        guard let parent, parent.responds(to: NSSelectorFromString(key)),
+              let id = parent.value(forKey: key) as? String,
+              !id.isEmpty, !id.hasPrefix("local.yah.") else { return nil }
+        return id
     }
 
     private func scheduleVoiceLaunchCheck() {
