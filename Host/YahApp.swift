@@ -280,7 +280,7 @@ private struct VoiceSetupView: View {
     private enum Phase { case idle, requestingPermission, recording, transcribing }
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
-    @AppStorage("voiceStandbyMinutes") private var standbyMinutes = 0
+    @AppStorage("voiceStandbyMinutes") private var standbyMinutes = 10
     @State private var configuration = VoiceConfiguration.defaults
     @State private var recorder = VoiceRecorder()
     @StateObject private var standby = StandbyControl()
@@ -340,6 +340,10 @@ private struct VoiceSetupView: View {
     private let onClose: () -> Void
     private let incomingURL: URL?
 
+    private var standbyStartTitle: String {
+        standbyMinutes == 0 ? "准备单次听写" : "开启语音待机"
+    }
+
     init(incomingURL: URL? = nil, onShowOnboarding: @escaping () -> Void = {}, onClose: @escaping () -> Void = {}) {
         self.incomingURL = incomingURL
         self.onShowOnboarding = onShowOnboarding
@@ -360,19 +364,20 @@ private struct VoiceSetupView: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     if let active = standby.session {
                         HStack {
-                            Label("连续听写已开启", systemImage: "mic.fill").foregroundStyle(YahTheme.accent)
+                            Label(standbyMinutes == 0 ? "单次听写已就绪" : "连续听写已开启", systemImage: "mic.fill")
+                                .foregroundStyle(YahTheme.accent)
                             Spacer()
                             Text(timerInterval: min(Date(), active.expires)...active.expires, countsDown: true)
                                 .monospacedDigit().fixedSize()
                         }
                         Text("回到原输入框，点 YaH 键盘上的麦克风开始说话，再点停止即可输入。")
                             .font(.footnote)
-                        Button("结束连续听写") { endStandby() }
+                        Button(standbyMinutes == 0 ? "结束单次听写" : "结束连续听写") { endStandby() }
                     } else {
                         Button {
                             enableStandby()
                         } label: {
-                            Label(enablingStandby ? "正在准备麦克风…" : "开启语音待机", systemImage: "mic")
+                            Label(enablingStandby ? "正在准备麦克风…" : standbyStartTitle, systemImage: "mic")
                         }
                         .disabled(phase != .idle || enablingStandby)
                         Text("先在系统设置 → 通用 → 键盘 → 键盘 → YaH 中开启「允许完全访问」。待机时麦克风橙点会亮起，待命声音会被丢弃。只有在键盘上点开始后才会录下本段；待机结束后橙点熄灭。")
@@ -559,7 +564,7 @@ private struct VoiceSetupView: View {
                 consumeStandbyLaunch()
             } else if phase == .idle {
                 if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
-                show("首次使用，请点「开启语音待机」。下次点键盘麦克风将自动开启待机。", succeeded: true)
+                show("首次使用，请点「\(standbyStartTitle)」。", succeeded: true)
             }
             return
         }
@@ -587,7 +592,9 @@ private struct VoiceSetupView: View {
         enableTask = Task {
             defer { enablingStandby = false; enableTask = nil }
             do {
-                try await recorder.enableStandby(duration: TimeInterval(max(standbyMinutes, 10) * 60))
+                // Single-use mode allows time to return to the keyboard, then ends after the first segment.
+                let preparationMinutes = standbyMinutes == 0 ? 10 : standbyMinutes
+                try await recorder.enableStandby(duration: TimeInterval(preparationMinutes * 60))
                 try Task.checkCancellation()
                 guard let expires = recorder.standbyDeadline, scenePhase != .background,
                       UIApplication.shared.isProtectedDataAvailable else { throw CancellationError() }
@@ -611,7 +618,8 @@ private struct VoiceSetupView: View {
                 if let launchID, let active = standby.session {
                     armStandbyReturn(launchID: launchID, sessionID: active.id, expires: active.expires)
                 } else {
-                    show("连续听写已开启。现在可以回到原输入框。", succeeded: true)
+                    show(standbyMinutes == 0 ? "单次听写已就绪。现在可以回到原输入框。" : "连续听写已开启。现在可以回到原输入框。",
+                         succeeded: true)
                 }
             } catch {
                 handoffOverlay = nil
