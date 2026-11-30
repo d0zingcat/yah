@@ -2034,6 +2034,7 @@ private final class KeyboardOrbWaveformView: UIView {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         guard bounds.width > 1, bounds.height > 1 else { return }
         let ink = UIColor.label.resolvedColor(with: traitCollection)
+        let pillInk = UIColor(white: 0.10, alpha: 1)
         let finishing = mode == .finishing
 
         let pillSize = CGSize(width: min(220, bounds.width - 4), height: min(84, bounds.height - 4))
@@ -2073,7 +2074,7 @@ private final class KeyboardOrbWaveformView: UIView {
         UIBezierPath(roundedRect: coreRect, cornerRadius: coreRect.height / 2).fill()
 
         if finishing {
-            drawLoadingRing(at: center, radius: 12, color: ink)
+            drawLoadingRing(at: center, radius: 12, color: pillInk)
             return
         }
 
@@ -2082,7 +2083,7 @@ private final class KeyboardOrbWaveformView: UIView {
             withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)
         )
         let iconRect = CGRect(x: center.x - 59, y: center.y - 13, width: 26, height: 26)
-        icon?.withTintColor(ink, renderingMode: .alwaysOriginal).draw(in: iconRect)
+        icon?.withTintColor(pillInk, renderingMode: .alwaysOriginal).draw(in: iconRect)
 
         let barWidth: CGFloat = 3
         let pitch: CGFloat = 9
@@ -2090,7 +2091,7 @@ private final class KeyboardOrbWaveformView: UIView {
         for (index, level) in barLevels.enumerated() {
             let height = max(4, 34 * level)
             let bar = CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height)
-            ink.withAlphaComponent(0.82).setFill()
+            pillInk.withAlphaComponent(0.82).setFill()
             UIBezierPath(roundedRect: bar, cornerRadius: barWidth / 2).fill()
         }
     }
