@@ -1780,6 +1780,7 @@ private final class KeyboardOrbWaveformView: UIView {
     private var displayLink: CADisplayLink?
     private var lastFrame: CFTimeInterval?
     private var elapsed: CGFloat = 0
+    private var ripplePhase: CGFloat = 0
     private var mode: Mode = .idle
 
     override init(frame: CGRect) {
@@ -1815,6 +1816,7 @@ private final class KeyboardOrbWaveformView: UIView {
         guard self.mode != mode else { return }
         self.mode = mode
         elapsed = 0
+        ripplePhase = 0
         setNeedsDisplay()
         updateAnimation()
     }
@@ -1825,6 +1827,7 @@ private final class KeyboardOrbWaveformView: UIView {
             displayLink = nil
             lastFrame = nil
             elapsed = 0
+            ripplePhase = 0
             energy = 0
             coreScale = 1
             barLevels = Self.restingBarLevels
@@ -1848,23 +1851,22 @@ private final class KeyboardOrbWaveformView: UIView {
 
         let listening = mode == .listening
         let peak = listening ? CGFloat(samples.suffix(3).max() ?? 0) : 0
-        let targetEnergy = min(1, peak * 1.4)
-        let energySpeed: CGFloat = targetEnergy > energy ? 22 : 9
+        let targetEnergy = min(1, max(0, peak))
+        let energySpeed: CGFloat = targetEnergy > energy ? 18 : 10
         energy += (targetEnergy - energy) * (1 - exp(-energySpeed * delta))
 
-        let breathing = listening ? 0.08 * sin(elapsed * 4.5) : 0
-        let targetScale = 1 + breathing + 0.19 * energy
-        coreScale += (targetScale - coreScale) * (1 - exp(-16 * delta))
+        let breathing = listening ? 0.01 * sin(elapsed * 1.6) * (1 - energy) : 0
+        let targetScale = 1 + breathing + 0.25 * energy
+        coreScale += (targetScale - coreScale) * (1 - exp(-12 * delta))
+        ripplePhase += delta * (1 + energy * 1.3) / 1.55
 
         for index in barLevels.indices {
             let offset = CGFloat(index)
-            let wave = 0.5 + 0.5 * sin(elapsed * (12 + offset * 0.8) - offset * 1.15)
-            let sample = samples.isEmpty ? 0 : CGFloat(samples[index * (samples.count - 1) / (barLevels.count - 1)])
-            let speech = min(1, sample * 1.5 + energy * 0.35)
+            let modulation = 1 + 0.18 * sin(elapsed * (5 + offset * 0.35) - offset * 1.15)
             let target = listening
-                ? Self.barProfile[index] * (0.16 + 0.34 * wave + speech * (0.19 + 0.45 * wave))
+                ? Self.barProfile[index] * (0.38 + 0.62 * min(1, targetEnergy * modulation))
                 : Self.restingBarLevels[index]
-            let speed: CGFloat = target > barLevels[index] ? 28 : 16
+            let speed: CGFloat = target > barLevels[index] ? 28 : 12
             barLevels[index] += (target - barLevels[index]) * (1 - exp(-speed * delta))
         }
         setNeedsDisplay()
@@ -1884,9 +1886,9 @@ private final class KeyboardOrbWaveformView: UIView {
         if !finishing, displayLink != nil {
             // Stagger the rings so one is always visible as the previous one fades.
             for ring in 0..<3 {
-                let progress = (elapsed / 1.55 + CGFloat(ring) / 3).truncatingRemainder(dividingBy: 1)
+                let progress = (ripplePhase + CGFloat(ring) / 3).truncatingRemainder(dividingBy: 1)
                 let rippleRadius = coreRadius + (radius - 1 - coreRadius) * progress
-                let alpha = (0.22 + energy * 0.10) * (1 - progress)
+                let alpha = (0.22 + energy * 0.18) * (1 - progress)
                 let circle = circlePath(at: center, radius: rippleRadius)
                 circle.lineWidth = 1.5
                 ink.withAlphaComponent(alpha).setStroke()

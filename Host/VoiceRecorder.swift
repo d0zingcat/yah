@@ -2,6 +2,11 @@ import AVFAudio
 import Darwin
 import Foundation
 
+private func voiceLevel(decibels: Float) -> Float {
+    guard decibels.isFinite else { return 0 }
+    return min(1, max(0, (decibels + 56) / 50))
+}
+
 enum VoiceRecorderError: LocalizedError {
     case permissionDenied
     case recordingUnavailable
@@ -93,6 +98,8 @@ private final class StandbyCapture: @unchecked Sendable {
     private var limit: TimeInterval
     private var notifiedExpiry = false
     private var current: Segment?
+    private var powerSum: Double = 0
+    private var sampleCount = 0
 
     init(input: AVAudioFormat, duration: TimeInterval) {
         self.input = input
@@ -113,6 +120,8 @@ private final class StandbyCapture: @unchecked Sendable {
         defer { lock.unlock() }
         guard current == nil, ProcessInfo.processInfo.systemUptime < limit else { throw VoiceRecorderError.recordingUnavailable }
         let segment = try Segment(input: input, maximum: maximum, url: url, settings: settings)
+        powerSum = 0
+        sampleCount = 0
         current = segment
         return segment.id
     }
@@ -139,6 +148,7 @@ private final class StandbyCapture: @unchecked Sendable {
         }
         // A hardware buffer delivered after the button tap can begin before it.
         guard time.isHostTimeValid, time.hostTime >= current.openedAt else { return nil }
+        accumulatePower(buffer)
         do { try current.append(buffer) }
         catch {
             current.stopped = true
@@ -146,6 +156,49 @@ private final class StandbyCapture: @unchecked Sendable {
             return .failed(current.id)
         }
         return nil
+    }
+
+    private func accumulatePower(_ buffer: AVAudioPCMBuffer) {
+        let frames = Int(buffer.frameLength)
+        let channels = Int(buffer.format.channelCount)
+        let stride = buffer.stride
+        guard frames > 0, channels > 0 else { return }
+        var sum: Double = 0
+        if let data = buffer.floatChannelData {
+            for channel in 0..<channels {
+                for frame in 0..<frames {
+                    let sample = Double(data[channel][frame * stride])
+                    sum += sample * sample
+                }
+            }
+        } else if let data = buffer.int16ChannelData {
+            for channel in 0..<channels {
+                for frame in 0..<frames {
+                    let sample = Double(data[channel][frame * stride]) / 32768
+                    sum += sample * sample
+                }
+            }
+        } else if let data = buffer.int32ChannelData {
+            for channel in 0..<channels {
+                for frame in 0..<frames {
+                    let sample = Double(data[channel][frame * stride]) / 2147483648
+                    sum += sample * sample
+                }
+            }
+        } else {
+            return
+        }
+        powerSum += sum
+        sampleCount += frames * channels
+    }
+
+    func takeLevel() -> Float {
+        lock.lock()
+        defer { lock.unlock() }
+        let power = sampleCount > 0 ? powerSum / Double(sampleCount) : 0
+        powerSum = 0
+        sampleCount = 0
+        return power > 0 ? voiceLevel(decibels: Float(10 * log10(power))) : 0
     }
 
     func matches(_ id: UUID) -> Bool {
@@ -244,14 +297,12 @@ final class VoiceRecorder: NSObject {
     private var previewLevels: [Float] = []
     private var previewID = UUID()
 
-    /// Live level bars read from the unfinished WAV.
     func configurePreview(handler: @escaping (String, [Float]) -> Void) {
         previewConfiguration = handler
     }
 
     private func pushPreview() {
-        guard let handler = previewConfiguration else { return }
-        handler(previewDraft, previewLevels)
+        previewConfiguration?(previewDraft, previewLevels)
         if var session = keyboardSession {
             session.updatePreview(text: previewDraft, levels: previewLevels)
             keyboardSession = session
@@ -259,21 +310,27 @@ final class VoiceRecorder: NSObject {
         }
     }
 
-    private func startPreview(url: URL) {
+    private func startPreview() {
         stopPreview()
-        guard previewConfiguration != nil else { return }
         let id = UUID()
         previewID = id
         previewDraft = ""
         previewLevels = []
-        let reader = RecordingPreview(recording: url)
         levelTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 80_000_000)
                 guard !Task.isCancelled, let self, self.previewID == id else { break }
-                guard let levels = await reader.levels(barCount: 16) else { continue }
-                guard !Task.isCancelled, self.previewID == id else { break }
-                self.previewLevels = levels
+                let level: Float
+                if let capture = self.capture {
+                    level = capture.takeLevel()
+                } else if let recorder = self.recorder {
+                    recorder.updateMeters()
+                    level = voiceLevel(decibels: recorder.averagePower(forChannel: 0))
+                } else {
+                    break
+                }
+                self.previewLevels.append(level)
+                if self.previewLevels.count > 16 { self.previewLevels.removeFirst() }
                 self.pushPreview()
             }
         }
@@ -435,7 +492,7 @@ final class VoiceRecorder: NSObject {
             }
             do {
                 let id = try capture.begin(url: url, settings: Self.wavSettings, maximum: Self.maximumDuration)
-                startPreview(url: url)
+                startPreview()
                 segmentTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self] _ in
                     Task { @MainActor in
                         guard let self, self.capture === capture, capture.matches(id) else { return }
@@ -459,11 +516,12 @@ final class VoiceRecorder: NSObject {
         do {
             let audioRecorder = try AVAudioRecorder(url: url, settings: Self.wavSettings)
             audioRecorder.delegate = self
+            audioRecorder.isMeteringEnabled = true
             guard audioRecorder.record(forDuration: Self.maximumDuration) else {
                 throw VoiceRecorderError.recordingUnavailable
             }
             recorder = audioRecorder
-            startPreview(url: url)
+            startPreview()
         } catch {
             try? FileManager.default.removeItem(at: url)
             deactivateAudio()
@@ -530,58 +588,5 @@ extension VoiceRecorder: @preconcurrency AVAudioRecorderDelegate {
         guard recorder != nil else { return }
         cancel()
         didFinish?(.failure(VoiceRecorderError.recordingUnavailable))
-    }
-}
-
-/// Reads the trailing PCM of an unfinished 16 kHz mono WAV to draw level bars.
-private actor RecordingPreview {
-    private let url: URL
-    private var dataOffset: UInt64?
-
-    init(recording url: URL) { self.url = url }
-
-    private func pcmOffset() -> UInt64? {
-        if let dataOffset { return dataOffset }
-        var file: AudioFileID?
-        guard AudioFileOpenURL(url as CFURL, .readPermission, kAudioFileWAVEType, &file) == noErr,
-              let file else { return nil }
-        defer { AudioFileClose(file) }
-        var format = AudioStreamBasicDescription()
-        var size = UInt32(MemoryLayout.size(ofValue: format))
-        guard AudioFileGetProperty(file, kAudioFilePropertyDataFormat, &size, &format) == noErr,
-              format.mFormatID == kAudioFormatLinearPCM, format.mChannelsPerFrame == 1,
-              format.mSampleRate == 16_000, format.mBytesPerFrame == 2, format.mBitsPerChannel == 16,
-              format.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0,
-              format.mFormatFlags & kAudioFormatFlagIsBigEndian == 0 else { return nil }
-        var offset: Int64 = 0
-        size = UInt32(MemoryLayout.size(ofValue: offset))
-        guard AudioFileGetProperty(file, kAudioFilePropertyDataOffset, &size, &offset) == noErr,
-              offset > 0 else { return nil }
-        dataOffset = UInt64(offset)
-        return dataOffset
-    }
-
-    func levels(barCount: Int = 16) -> [Float]? {
-        let windowFrames = max(1, barCount) * 800
-        guard !Task.isCancelled, let offset = pcmOffset(), let file = try? FileHandle(forReadingFrom: url) else { return nil }
-        defer { try? file.close() }
-        guard let extent = try? file.seekToEnd(), extent > offset else { return nil }
-        let frames = Int((extent - offset) / 2)
-        let window = min(frames, windowFrames)
-        guard window > 0, (try? file.seek(toOffset: offset + UInt64(frames - window) * 2)) != nil,
-              let data = try? file.read(upToCount: window * 2), data.count == window * 2 else { return nil }
-        let samples: [Float] = data.withUnsafeBytes { bytes in
-            (0..<window).map {
-                Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self))) / 32768
-            }
-        }
-        // Each bar covers the RMS power of 50 ms. Keep quiet speech visible while preserving zero for silence.
-        return (0..<barCount).map { index in
-            let end = window - (barCount - 1 - index) * 800
-            guard end > 0 else { return 0 }
-            let block = samples[max(0, end - 800)..<end]
-            let power = block.reduce(Float(0)) { $0 + $1 * $1 } / Float(block.count)
-            return min(1, max(0, (10 * log10(max(power, 1e-10)) + 56) / 50))
-        }
     }
 }
