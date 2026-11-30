@@ -1,6 +1,58 @@
 import XCTest
 
 final class KeyboardGeometry: KeyboardUITest {
+    func testNumberAndSymbolPagesKeepRowPositions() {
+        func key(_ name: String) -> XCUIElement { host.buttons[name].firstMatch }
+        let letterRows = ["q", "a", "z", "空格"].map { key($0).frame }
+        XCTAssertTrue(letterRows.allSatisfy { !$0.isEmpty })
+        XCTAssertEqual(key("a").frame.width, key("q").frame.width, accuracy: 1)
+        XCTAssertEqual(key("z").frame.width, key("q").frame.width, accuracy: 1)
+        XCTAssertGreaterThan(key("a").frame.minX, key("q").frame.minX)
+        XCTAssertGreaterThan(key("z").frame.minX, key("a").frame.minX)
+
+        type("nihao")
+        tap("，")
+        XCTAssertEqual(field.value as? String, "你好，")
+        tap("123")
+        for (name, row) in zip(["1", "/", "符号", "ABC"], letterRows) {
+            XCTAssertEqual(key(name).frame.minY, row.minY, accuracy: 1, name)
+            XCTAssertEqual(key(name).frame.height, row.height, accuracy: 1, name)
+        }
+        type("12")
+        tap("quick-punctuation-……")
+        tap("符号")
+        for (name, row) in zip(["_", "【", "123", "ABC"], letterRows) {
+            XCTAssertEqual(key(name).frame.minY, row.minY, accuracy: 1, name)
+            XCTAssertEqual(key(name).frame.height, row.height, accuracy: 1, name)
+        }
+        tap("《")
+        tap("123")
+        tap("0")
+        tap("退格")
+        tap("ABC")
+        XCTAssertTrue(key("q").exists)
+        XCTAssertEqual(field.value as? String, "你好，12……《")
+        tap("123")
+        tap("close-quick-punctuation")
+        XCTAssertTrue(key("q").exists)
+    }
+
+    func testLetterPunctuationUsesCurrentLanguage() {
+        func flick(_ name: String) {
+            let position = host.buttons[name].coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.75))
+            position.press(forDuration: 0.05, thenDragTo: position.withOffset(.init(dx: 0, dy: -55)),
+                           withVelocity: .fast, thenHoldForDuration: 0)
+        }
+
+        flick("，")
+        XCTAssertEqual(field.value as? String, "。")
+        tap("英")
+        XCTAssertEqual(host.buttons["中"].value as? String, "英文")
+        tap(".")
+        flick(".")
+        XCTAssertEqual(field.value as? String, "。.,")
+    }
+
     func testKeyRowsStayInPlaceAsCandidatesAppearAndClear() {
         let keys = ["q", "a", "z", "空格"].map { host.buttons[$0].firstMatch }
         let idleFrames = keys.map(\.frame)

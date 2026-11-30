@@ -73,6 +73,8 @@ final class KeyboardController: UIInputViewController {
     private let voiceStatusRow = UIStackView()
     private var voiceStatusHeightConstraint: NSLayoutConstraint?
     private weak var mainToolbar: UIView?
+    private weak var candidateHeader: UIView?
+    private let quickPunctuation = UIStackView()
     private var toolbarHeight: NSLayoutConstraint?
     private let insertVoice = UIButton(type: .system)
     private var canInsertVoice = false {
@@ -286,6 +288,7 @@ final class KeyboardController: UIInputViewController {
         let symbol = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
         settingsButton.setImage(UIImage(systemName: open ? "chevron.down" : "square.grid.2x2", withConfiguration: symbol), for: .normal)
         settingsButton.tintColor = open ? YahTheme.accentUIColor : .label
+        updateQuickPunctuationVisibility()
     }
 
     private func updateCandidateToggle() {
@@ -302,6 +305,7 @@ final class KeyboardController: UIInputViewController {
         voiceLink.view.isHidden = isComposing
         insertVoice.isHidden = isComposing || !canInsertVoice
         voiceStatusRow.isHidden = isComposing || voiceStatus.isHidden
+        updateQuickPunctuationVisibility()
         updateKeyboardHeight()
     }
 
@@ -326,10 +330,22 @@ final class KeyboardController: UIInputViewController {
     private var effectiveOutputForm: RimeOutputForm {
         communityID == nil || outputForm == .simplified ? outputForm : .traditional
     }
-    private var nineKeys: Bool { communityID == nil && scheme == .nine && !english && !symbols }
+    private enum KeyPage {
+        case letters, numbers, symbols
+
+        var keyTitle: String {
+            switch self {
+            case .letters: return "ABC"
+            case .numbers: return "123"
+            case .symbols: return "符号"
+            }
+        }
+    }
+
+    private var nineKeys: Bool { communityID == nil && scheme == .nine && !english && page == .letters }
     private let groups = ["ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"]
     private var english = false
-    private var symbols = false
+    private var page: KeyPage = .letters
     private var shifted = false
     private var field: UIKeyboardType?
     private var document: UUID?
@@ -366,6 +382,7 @@ final class KeyboardController: UIInputViewController {
         spelling.lineBreakMode = .byTruncatingHead
         spelling.setContentHuggingPriority(.required, for: .vertical)
         let header = UIStackView(arrangedSubviews: [spelling])
+        candidateHeader = header
         header.axis = .vertical
         header.isLayoutMarginsRelativeArrangement = true
         header.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 2)
@@ -448,7 +465,9 @@ final class KeyboardController: UIInputViewController {
                 updateCandidateToggle()
             } else { closeCandidates() }
         }, for: .touchUpInside)
-        let toolbar = UIStackView(arrangedSubviews: [settingsButton, header, insertVoice, voiceLink.view])
+        quickPunctuation.distribution = .fillEqually
+        quickPunctuation.isHidden = true
+        let toolbar = UIStackView(arrangedSubviews: [settingsButton, header, quickPunctuation, insertVoice, voiceLink.view])
         toolbar.spacing = 4
         toolbar.isLayoutMarginsRelativeArrangement = true
         toolbar.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
@@ -881,7 +900,7 @@ final class KeyboardController: UIInputViewController {
             field = kind
             document = id
             english = [.emailAddress, .URL, .asciiCapable].contains(kind)
-            symbols = [.numberPad, .decimalPad, .numbersAndPunctuation, .phonePad].contains(kind)
+            page = isNumericField ? .numbers : .letters
             shifted = false
             rebuild()
         }
@@ -912,7 +931,7 @@ final class KeyboardController: UIInputViewController {
         edgeTouches.removeAll()
         communityID = id
         english = false
-        symbols = false
+        page = .letters
         shifted = false
         composition.setOutputForm(outputForm)
         UserDefaults.standard.set(id, forKey: "communitySchema")
@@ -977,20 +996,92 @@ final class KeyboardController: UIInputViewController {
         return row
     }
 
+    private var isNumericField: Bool {
+        guard let field else { return false }
+        return [.numberPad, .decimalPad, .numbersAndPunctuation, .phonePad, .asciiCapableNumberPad].contains(field)
+    }
+
+    private var usesASCIIPunctuation: Bool { english || isNumericField }
+
+    private func keyLines() -> [String] {
+        switch page {
+        case .letters: return nineKeys ? ["123", "456", "789"] : ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+        case .numbers:
+            return usesASCIIPunctuation ? ["1234567890", "-/:~()@'\"_", ".,?!;&"]
+                : ["1234567890", "-/：～（）…@“”", "。，、？！."]
+        case .symbols:
+            return usesASCIIPunctuation ? ["_|\\%+-×÷=:", "[]{}<>#$&*", "`~^@;\""]
+                : ["_—；|%+-×÷=", "【】{}《》#$&·", "「」<>^*"]
+        }
+    }
+
+    private func pageKey(_ target: KeyPage, style: KeyStyle = .control) -> UIButton {
+        let cap = button(target.keyTitle, style: style) {
+            $0.showPage(target)
+        }
+        cap.accessibilityIdentifier = target.keyTitle
+        switch target {
+        case .letters:
+            cap.configuration?.title = nil
+            cap.configuration?.image = UIImage(systemName: "arrow.left")
+            cap.accessibilityLabel = "返回输入键盘"
+        case .numbers: cap.accessibilityLabel = "切换到数字键盘"
+        case .symbols: cap.accessibilityLabel = "切换到符号键盘"
+        }
+        return cap
+    }
+
+    private func showPage(_ target: KeyPage) {
+        if !isEnteringCode { finishComposition() }
+        page = target
+        shifted = false
+        rebuild()
+    }
+
+    private func updateQuickPunctuationVisibility() {
+        let show = page != .letters && composition.spelling.isEmpty && settingsPanel.isHidden && !canInsertVoice
+        quickPunctuation.isHidden = !show
+        candidateHeader?.isHidden = show
+    }
+
+    private func rebuildQuickPunctuation() {
+        quickPunctuation.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        guard page != .letters else { return }
+        let shortcuts = usesASCIIPunctuation ? ["?", "#", "%", "&", "+", "…"] : ["？", "#", "%", "……", "《", "》"]
+        for symbol in shortcuts {
+            let cap = button(symbol) { $0.insertLiteral(symbol) }
+            cap.accessibilityLabel = "快捷符号 \(symbol)"
+            cap.accessibilityIdentifier = "quick-punctuation-\(symbol)"
+            // These buttons share the available width, like the keys below them.
+            cap.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            cap.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            cap.configuration?.contentInsets = .zero
+            quickPunctuation.addArrangedSubview(cap)
+        }
+        let close = button("") { $0.showPage(.letters) }
+        close.configuration?.image = UIImage(systemName: "xmark")
+        close.configuration?.contentInsets = .zero
+        close.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        close.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        close.accessibilityLabel = "关闭数字和符号键盘"
+        close.accessibilityIdentifier = "close-quick-punctuation"
+        quickPunctuation.addArrangedSubview(close)
+    }
+
     private func rebuild() {
         stopBackspaceRepeat()
         let layout = keyLayout
         renderedKeyLayout = layout
         let wideNine = nineKeys && layout == .wide
+        let hasLetters = page == .letters
         letterKeys.removeAll(keepingCapacity: true)
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        var lines = ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
-        if symbols {
-            lines = ["1234567890", english || isEnteringCode ? "@#$%&*-+/" : "，。？！、：；「」", english || isEnteringCode ? ".,?!:;'()" : "@#%&*-+/="]
-        } else if traitCollection.userInterfaceIdiom == .pad && layout == .wide {
+        rebuildQuickPunctuation()
+        var lines = keyLines()
+        if hasLetters && !nineKeys && traitCollection.userInterfaceIdiom == .pad && layout == .wide {
             lines.insert("1234567890", at: 0)
         }
-        if let communityID, !symbols, !english,
+        if let communityID, hasLetters, !english,
            let alphabet = communityLibrary?.schemes.first(where: { $0.id == communityID })?.alphabet {
             var visible = Set(lines.joined())
             // Expose additional codes, including uppercase letters and punctuation, in schema order.
@@ -1004,7 +1095,6 @@ final class KeyboardController: UIInputViewController {
             }
             lines.insert(contentsOf: extraRows, at: 0)
         }
-        if nineKeys { lines = ["123", "456", "789"] }
         for (index, line) in lines.enumerated() {
             let row = UIStackView()
             let keysRow = UIStackView()
@@ -1013,7 +1103,9 @@ final class KeyboardController: UIInputViewController {
             let last = index == lines.count - 1
             var leading: UIView?
             var trailing: UIView?
-            if last && !symbols && !nineKeys {
+            if last && !hasLetters {
+                leading = pageKey(page == .numbers ? .symbols : .numbers)
+            } else if last && !nineKeys {
                 let shift = button("⇧", style: .control) {
                     $0.shifted.toggle()
                     $0.rebuild()
@@ -1023,7 +1115,7 @@ final class KeyboardController: UIInputViewController {
                 shift.accessibilityLabel = "Shift"
                 shift.accessibilityTraits = shifted ? [.button, .selected] : .button
                 leading = shift
-            } else if line == "asdfghjkl" && !symbols && !nineKeys && layout == .compact {
+            } else if line == "asdfghjkl" && hasLetters && layout == .compact {
                 leading = UIView()
             }
             for key in line {
@@ -1038,27 +1130,24 @@ final class KeyboardController: UIInputViewController {
                     }
                     continue
                 }
-                if communityID == nil && !english && !shifted && !symbols && key.isLetter {
+                if communityID == nil && !english && !shifted && hasLetters && key.isLetter {
                     let cap = letterButton(title: String(key), code: key)
                     addFlickSymbol(to: cap, letter: key)
                     keysRow.addArrangedSubview(cap)
                     continue
                 }
-                let value = shifted ? String(key).uppercased() : String(key)
+                let value = shifted && hasLetters ? String(key).uppercased() : String(key)
                 let cap = button(value, style: .letter) { keyboard in
-                    let typed = Character(value)
-                    if keyboard.acceptsCodeCharacter(typed) ||
-                        (!keyboard.english && !keyboard.symbols && (keyboard.communityID != nil || keyboard.shifted)) {
-                        if let commit = keyboard.composition.appendCommunity(typed) { keyboard.commitTypedText(commit) }
-                    } else if !keyboard.english && !keyboard.symbols && key.isLetter {
+                    if hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
+                        if let commit = keyboard.composition.appendCommunity(Character(value)) { keyboard.commitTypedText(commit) }
+                    } else if hasLetters && !keyboard.english && key.isLetter {
                         keyboard.composition.append(key)
                     } else {
-                        keyboard.finishComposition()
-                        keyboard.commitTypedText(value)
+                        keyboard.insertLiteral(value)
                     }
                     if keyboard.shifted { keyboard.shifted = false; keyboard.rebuild() }
                 }
-                if !symbols { addFlickSymbol(to: cap, letter: key) }
+                if hasLetters { addFlickSymbol(to: cap, letter: key) }
                 keysRow.addArrangedSubview(cap)
             }
             if last && !nineKeys {
@@ -1069,44 +1158,46 @@ final class KeyboardController: UIInputViewController {
                 trailing = delete
             }
             if let leading, !(leading is UIButton) { trailing = UIView() }
-            if let leading { row.addArrangedSubview(leading) }
-            row.addArrangedSubview(keysRow)
-            if let trailing { row.addArrangedSubview(trailing) }
-            for edge in [leading, trailing] {
-                guard let edge else { continue }
-                edge.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: edge is UIButton ? 0.14 : 0.05).isActive = true
+            let insetControls = layout == .compact && last && !nineKeys
+            let leftGap = insetControls ? UIView() : nil
+            let rightGap = insetControls ? UIView() : nil
+            for item in [leading, leftGap, keysRow, rightGap, trailing].compactMap({ $0 }) {
+                row.addArrangedSubview(item)
+                if item !== keysRow {
+                    let fraction: CGFloat = item is UIButton ? (insetControls ? 0.12 : 0.14)
+                        : (insetControls ? 0.03 : 0.05)
+                    item.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: fraction).isActive = true
+                }
             }
             rows.addArrangedSubview(wideNine ? wideNineRow(index, letters: row) : row)
         }
         if wideNine { rows.addArrangedSubview(wideNineRow(3, letters: navigationKeys())) }
+        rebuildControls(layout: layout, wideNine: wideNine)
+    }
 
+    private func rebuildControls(layout: KeyLayout, wideNine: Bool) {
         let controls = UIStackView()
+        var compactWidths: [(UIButton, CGFloat)] = []
         if needsInputModeSwitchKey {
-            let globe = styledButton("◎", style: .control)
-            globe.setImage(UIImage(systemName: "globe"), for: .normal)
-            globe.setTitle(nil, for: .normal)
+            let globe = styledButton("", style: .control)
+            globe.configuration?.image = UIImage(systemName: "globe")
             globe.accessibilityLabel = "切换键盘"
             globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
             controls.addArrangedSubview(globe)
-            if layout == .compact {
-                globe.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: 0.16).isActive = true
-            }
+            compactWidths.append((globe, 0.12))
         }
-        let numbers = button(symbols ? "ABC" : "123", style: .control) {
-            if !$0.isEnteringCode { $0.finishComposition() }
-            $0.symbols.toggle()
-            $0.shifted = false
-            $0.rebuild()
+        let switching = pageKey(page == .letters ? .numbers : .letters)
+        controls.addArrangedSubview(switching)
+        compactWidths.append((switching, page == .letters ? 0.18 : 0.14))
+        if page == .letters {
+            let punctuation = punctuationKey()
+            controls.addArrangedSubview(punctuation)
+            compactWidths.append((punctuation, 0.09))
         }
-        controls.addArrangedSubview(numbers)
-        let punctuation = field == .emailAddress ? "@" : (field == .URL ? "/" : (english ? "," : "，"))
-        let comma = button(punctuation, style: .control) {
-            $0.finishComposition()
-            $0.commitTypedText(punctuation)
-        }
-        controls.addArrangedSubview(comma)
         if nineKeys {
-            controls.addArrangedSubview(backspaceButton())
+            let backspace = backspaceButton()
+            controls.addArrangedSubview(backspace)
+            compactWidths.append((backspace, 0.10))
         }
         if !wideNine && layout != .compact {
             let navigation = navigationKeys()
@@ -1116,6 +1207,10 @@ final class KeyboardController: UIInputViewController {
         let space = button("", style: .space) { $0.insert(defaultText: " ") }
         space.accessibilityLabel = english ? "space" : "空格"
         space.accessibilityHint = "长按开始语音转文字"
+        if layout == .compact && page == .letters && !nineKeys {
+            space.configuration?.image = UIImage(systemName: "mic", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
+            space.configuration?.baseForegroundColor = .secondaryLabel
+        }
         let drag = UILongPressGestureRecognizer(target: self, action: #selector(moveCursor(_:)))
         drag.delegate = self
         space.addGestureRecognizer(drag)
@@ -1124,20 +1219,17 @@ final class KeyboardController: UIInputViewController {
         voiceHold.delegate = self
         space.addGestureRecognizer(voiceHold)
         controls.addArrangedSubview(space)
-        let language = button(english ? "中" : "英", style: .control) {
-            $0.finishComposition()
-            $0.english.toggle()
-            $0.symbols = false
-            $0.shifted = false
-            $0.rebuild()
+        if page == .letters {
+            let language = languageKey()
+            controls.addArrangedSubview(language)
+            compactWidths.append((language, 0.12))
         }
-        controls.addArrangedSubview(language)
         let enter = button("回车", style: .accent) { $0.commitReturn() }
         enterKey = enter
         controls.addArrangedSubview(enter)
         enter.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: layout == .compact ? 0.20 : 0.16).isActive = true
         if layout == .compact {
-            for (cap, width) in [(numbers, 0.16), (comma, 0.10), (language, 0.12)] {
+            for (cap, width) in compactWidths {
                 cap.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: width).isActive = true
             }
         }
@@ -1151,6 +1243,37 @@ final class KeyboardController: UIInputViewController {
         }
         rows.addArrangedSubview(controls)
         updateReturnTitle()
+    }
+
+    private func punctuationKey() -> UIButton {
+        let pair: (primary: Character, alternate: Character)
+        switch field {
+        case .emailAddress: pair = ("@", ".")
+        case .URL: pair = ("/", ".")
+        default: pair = usesASCIIPunctuation ? (".", ",") : ("，", "。")
+        }
+        let cap = button(String(pair.primary), style: .control) { $0.insertLiteral(String(pair.primary)) }
+        addFlickSymbol(pair.alternate, to: cap)
+        return cap
+    }
+
+    private func languageKey() -> UIButton {
+        let cap = button("中/英", style: .control) {
+            $0.finishComposition()
+            $0.english.toggle()
+            $0.shifted = false
+            $0.rebuild()
+        }
+        var title = AttributedString("中/英")
+        title.foregroundColor = UIColor.secondaryLabel
+        if let range = title.range(of: english ? "英" : "中") {
+            title[range].foregroundColor = YahTheme.accentUIColor
+        }
+        cap.configuration?.attributedTitle = title
+        cap.accessibilityLabel = "切换中英文"
+        cap.accessibilityValue = english ? "英文" : "中文"
+        cap.accessibilityIdentifier = english ? "中" : "英"
+        return cap
     }
 
     private func letterButton(title: String, code: Character) -> LetterButton {
@@ -1189,32 +1312,43 @@ final class KeyboardController: UIInputViewController {
                     ("zxcvbnm", english ? "!?(),.:" : "！？（）。，：")]
         for (letters, symbols) in rows {
             guard let index = Array(letters).firstIndex(of: letter) else { continue }
-            let value = Array(symbols)[index]
-            let hint = UILabel()
-            hint.text = String(value)
-            hint.textColor = .secondaryLabel
-            hint.font = .systemFont(ofSize: 9, weight: .medium)
-            hint.isAccessibilityElement = false
-            hint.translatesAutoresizingMaskIntoConstraints = false
-            cap.addSubview(hint)
-            NSLayoutConstraint.activate([
-                hint.topAnchor.constraint(equalTo: cap.topAnchor, constant: 4),
-                hint.trailingAnchor.constraint(equalTo: cap.trailingAnchor, constant: -5)
-            ])
-            let flick = SymbolFlick(target: self, action: #selector(insertFlickSymbol(_:)))
-            flick.symbol = value
-            flick.direction = .up
-            cap.addGestureRecognizer(flick)
-            cap.accessibilityHint = "上划输入" + String(value)
-            break
+            addFlickSymbol(Array(symbols)[index], to: cap)
+            return
         }
+    }
+
+    private func addFlickSymbol(_ symbol: Character, to cap: UIButton) {
+        let hint = UILabel()
+        hint.text = String(symbol)
+        hint.textColor = .secondaryLabel
+        hint.font = .systemFont(ofSize: 9, weight: .medium)
+        hint.isAccessibilityElement = false
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        cap.addSubview(hint)
+        NSLayoutConstraint.activate([
+            hint.topAnchor.constraint(equalTo: cap.topAnchor, constant: 4),
+            hint.trailingAnchor.constraint(equalTo: cap.trailingAnchor, constant: -5)
+        ])
+        let flick = SymbolFlick(target: self, action: #selector(insertFlickSymbol(_:)))
+        flick.symbol = symbol
+        flick.direction = .up
+        cap.addGestureRecognizer(flick)
+        cap.accessibilityHint = "上划输入" + String(symbol)
     }
 
     @objc private func insertFlickSymbol(_ gesture: SymbolFlick) {
         guard let symbol = gesture.symbol else { return }
-        if acceptsCodeCharacter(symbol) { composition.append(symbol) }
-        else { finishComposition(); commitTypedText(String(symbol)) }
+        insertLiteral(String(symbol))
         refresh()
+    }
+
+    private func insertLiteral(_ text: String) {
+        if text.count == 1, let key = text.first, acceptsCodeCharacter(key) {
+            if let commit = composition.appendCommunity(key) { commitTypedText(commit) }
+        } else {
+            finishComposition()
+            commitTypedText(text)
+        }
     }
 
     private func commitTypedText(_ text: String) {
@@ -1241,8 +1375,10 @@ final class KeyboardController: UIInputViewController {
     private func updateReturnTitle() {
         let titles: [UIReturnKeyType: String] = [.send: "发送", .done: "完成",
             .go: "前往", .next: "下一项", .join: "加入", .continue: "继续"]
-        enterKey?.configuration?.title = composition.spelling.isEmpty
-            ? titles[textDocumentProxy.returnKeyType ?? .default, default: "回车"] : "回车"
+        let title = composition.spelling.isEmpty
+            ? titles[textDocumentProxy.returnKeyType ?? .default, default: "换行"] : "回车"
+        enterKey?.configuration?.title = title
+        enterKey?.accessibilityIdentifier = title == "换行" ? "回车" : title
     }
 
     @objc private func moveCursor(_ gesture: UILongPressGestureRecognizer) {
@@ -1504,7 +1640,7 @@ final class KeyboardController: UIInputViewController {
         let raw = composition.spelling
         edgeTouches.removeAll { !raw.hasPrefix($0.prefix) }
         guard !edgeTouches.isEmpty, (3...48).contains(raw.count),
-              communityID == nil, !english, !symbols, composition.displaySpelling == raw,
+              communityID == nil, !english, page == .letters, composition.displaySpelling == raw,
               let engine = correctionSession else { return [] }
 
         if correctionScheme != scheme {
@@ -1569,7 +1705,7 @@ final class KeyboardController: UIInputViewController {
             composition.updateContextualOrder(nil)
             return
         }
-        guard communityID == nil, scheme == .full, outputForm == .simplified, !english, !symbols,
+        guard communityID == nil, scheme == .full, outputForm == .simplified, !english, page == .letters,
               !composition.spelling.isEmpty, textDocumentProxy.isSecureTextEntry != true else {
             contextualRanking.clear()
             composition.updateContextualOrder(nil)
@@ -1614,7 +1750,7 @@ final class KeyboardController: UIInputViewController {
             edgeTouches.removeAll()
             scheme = choice
             english = false
-            symbols = false
+            page = .letters
             shifted = false
             composition.setOutputForm(outputForm)
             UserDefaults.standard.set(choice.rawValue, forKey: "scheme")

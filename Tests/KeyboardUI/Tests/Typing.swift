@@ -23,7 +23,6 @@ final class Typing: KeyboardUITest {
         tap("keyboard-settings-toggle")
         host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输入方案")).firstMatch.tap()
         tap("九宫格")
-        tap("返回")
         tap("完成")
         tap("英")
         type("abcdefghij")
