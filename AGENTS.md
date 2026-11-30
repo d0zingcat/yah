@@ -28,6 +28,11 @@ For App Store Connect tasks, use the installed `asc` skills and the command refe
 
 YaH's current Xcode bundle identifiers are `dev.d0zingcat.yah` for iOS, `dev.d0zingcat.yah.keyboard` for the keyboard extension, and `dev.d0zingcat.yah.inputmethod.mac` for macOS. Verify the relevant App Store Connect app record before using an app ID in a workflow. macOS input method bundle IDs must contain `.inputmethod.`.
 
+## Changelog and TestFlight release notes
+
+- Update [CHANGELOG.md](CHANGELOG.md) as part of every release that ships a new feature or other user-visible change. Record what users will notice. For iOS TestFlight builds, use a `### VERSION (BUILD_NUMBER)` heading and a bullet for each change before archiving.
+- For every TestFlight release, use [the release runbook](TESTFLIGHT.md) to sync the matching changelog entry to that build’s **What to Test** field after Apple processes the upload. Verify the saved notes in App Store Connect before adding test groups, notifying testers, or submitting for external beta review. Tell testers what changed in that build and what to try when applicable.
+
 # Build & Artifact Cleanup
 
 As a mandatory final step of every `xcodebuild`, `asc xcode archive`, `asc xcode export`, UI test run, or TestFlight release (see [TESTFLIGHT.md](TESTFLIGHT.md) Section 4), automatically reclaim build disk space before finishing so artifacts never accumulate on disk:
