@@ -170,6 +170,14 @@ final class Composition {
         session?.candidateTexts(startingAt: start, limit: limit) ?? []
     }
 
+    func followingChoices(limit: Int) -> [(index: Int, word: String)] {
+        guard let session, session.canPageBackward(false) else { return [] }
+        let start = session.choices.count
+        return session.candidateTexts(startingAt: start, limit: limit).enumerated().map {
+            (start + $0.offset, $0.element)
+        }
+    }
+
     private func engineIndex(for displayed: Int) -> Int {
         guard let promotion, displayed >= 0, displayed <= promotion.index else { return displayed }
         return displayed == 0 ? promotion.index : displayed - 1

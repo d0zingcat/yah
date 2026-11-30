@@ -54,4 +54,52 @@ final class ExpandedCandidates: KeyboardUITest {
         word.tap()
         XCTAssertEqual(field.value as? String, expected)
     }
+
+    func testSwipeCandidateStripAndSelectLaterWord() {
+        let initialText = field.value as? String
+        type("shi")
+        let expand = host.buttons["展开候选"]
+        expand.tap()
+        XCTAssertTrue(entries.firstMatch.waitForExistence(timeout: 5))
+        let firstWord = entries.firstMatch.label
+        host.buttons["收起候选"].tap()
+
+        let expandFrame = expand.frame
+        let laterWords = host.buttons.matching(identifier: "candidate-strip-later-word")
+        let first = host.buttons[firstWord].firstMatch
+        XCTAssertTrue(first.isHittable, host.debugDescription)
+        // The system flattens the extension's scroll view into keyboard buttons.
+        let origin = host.coordinate(withNormalizedOffset: .zero)
+        let left = origin.withOffset(CGVector(dx: 16, dy: expandFrame.midY - host.frame.minY))
+        let right = expand.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: -16, dy: 0))
+
+        XCTAssertFalse(host.buttons["上一页候选"].exists)
+        XCTAssertFalse(host.buttons["下一页候选"].exists)
+        right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertFalse(first.isHittable)
+        XCTAssertEqual(expand.frame, expandFrame)
+        XCTAssertTrue(expand.isHittable)
+        XCTAssertEqual(field.value as? String, initialText)
+
+        left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .fast, thenHoldForDuration: 0)
+        left.press(forDuration: 0.05, thenDragTo: right, withVelocity: .fast, thenHoldForDuration: 0)
+        XCTAssertTrue(first.isHittable)
+        right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .default, thenHoldForDuration: 0.35)
+        // XCTest does not wait for a keyboard extension's scroll deceleration.
+        Thread.sleep(forTimeInterval: 1)
+        guard let word = laterWords.allElementsBoundByIndex.first(where: {
+            let frame = $0.frame
+            return !frame.isEmpty && frame.minX >= 16 && frame.maxX < expandFrame.minX - 4
+        }) else {
+            XCTFail("Expected a later candidate after scrolling")
+            return
+        }
+        let expected = word.label
+        let wordFrame = word.frame
+        let hostFrame = host.frame
+        origin.withOffset(CGVector(dx: wordFrame.midX - hostFrame.minX, dy: wordFrame.midY - hostFrame.minY)).tap()
+        let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: field)
+        XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 3), .completed, host.debugDescription)
+    }
 }

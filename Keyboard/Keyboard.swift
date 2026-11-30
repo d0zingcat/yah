@@ -48,6 +48,7 @@ final class KeyboardController: UIInputViewController {
     private var appearance = KeyboardAppearance.saved
     private var keyboardHeight: NSLayoutConstraint?
     private var feedback: UIImpactFeedbackGenerator?
+    private let candidateScroll = CandidateScrollView()
     private let suggestions = UIStackView()
     private var cursorAnchor: CGFloat = 0
     private let spelling = UILabel()
@@ -370,7 +371,7 @@ final class KeyboardController: UIInputViewController {
         header.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 2)
         header.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
         header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let scroll = UIScrollView()
+        let scroll = candidateScroll
         // The toolbar is a single opaque keyboard row. System scroll-edge glass can obscure
         // the candidate glyphs on iOS 26 even when the content fits on one line.
         scroll.contentInsetAdjustmentBehavior = .never
@@ -1496,7 +1497,7 @@ final class KeyboardController: UIInputViewController {
         edgeTouches.removeAll { !raw.hasPrefix($0.prefix) }
         guard !edgeTouches.isEmpty, (3...48).contains(raw.count),
               communityID == nil, !english, !symbols, composition.displaySpelling == raw,
-              !composition.canPage(backward: true), let engine = correctionSession else { return [] }
+              let engine = correctionSession else { return [] }
 
         if correctionScheme != scheme {
             guard engine.useSchema(scheme.rawValue) else { return [] }
@@ -1721,27 +1722,32 @@ final class KeyboardController: UIInputViewController {
             return String(ascii - 63)
         }.joined() : displayed
         spelling.isHidden = spelling.text?.isEmpty != false
+        candidateScroll.setContentOffset(.zero, animated: false)
         suggestions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if !settingsPanel.isHidden { refreshSettingsPanel() }
-        if composition.canPage(backward: true) {
-            let previous = button("‹") { $0.composition.page(backward: true) }
-            previous.accessibilityLabel = "上一页候选"
-            suggestions.addArrangedSubview(previous)
-        }
-        let native = composition.candidates
-        let corrections = correctionButtons(excluding: native)
-        for (i, word) in native.enumerated() {
+        let firstPage = composition.candidates
+        let following = composition.followingChoices(limit: 16)
+        let corrections = correctionButtons(excluding: firstPage)
+        for (i, word) in firstPage.enumerated() {
             let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate
             suggestions.addArrangedSubview(button(word, style: style) { keyboard in
                 if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
             })
             if i == 0 { corrections.forEach { suggestions.addArrangedSubview($0) } }
         }
-        if composition.canPage(backward: false) {
-            let next = button("›") { $0.composition.page(backward: false) }
-            next.accessibilityLabel = "下一页候选"
-            suggestions.addArrangedSubview(next)
+        for (index, word) in following where !corrections.contains(where: { $0.configuration?.title == word }) {
+            let choice = button(word) { keyboard in
+                if let selected = keyboard.composition.selectNative(at: index) { keyboard.commitTypedText(selected) }
+            }
+            choice.accessibilityIdentifier = "candidate-strip-later-word"
+            suggestions.addArrangedSubview(choice)
         }
+    }
+}
+
+private final class CandidateScrollView: UIScrollView {
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        view is UIButton || super.touchesShouldCancel(in: view)
     }
 }
 
