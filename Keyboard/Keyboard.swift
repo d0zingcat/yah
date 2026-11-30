@@ -391,6 +391,12 @@ final class KeyboardController: UIInputViewController {
         candidateRow.spacing = 4
         header.addArrangedSubview(candidateRow)
         suggestions.spacing = 4
+        suggestions.axis = .horizontal
+        suggestions.alignment = .fill
+        suggestions.distribution = .fill
+        // The strip must size to its buttons and scroll, never stretch or compress to the frame.
+        suggestions.setContentHuggingPriority(.required, for: .horizontal)
+        suggestions.setContentCompressionResistancePriority(.required, for: .horizontal)
         scroll.addSubview(suggestions)
         suggestions.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
@@ -1371,6 +1377,8 @@ final class KeyboardController: UIInputViewController {
             if style == .preferredCandidate { config.baseForegroundColor = YahTheme.accentUIColor }
             config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
             config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
+            key.setContentHuggingPriority(.required, for: .horizontal)
+            key.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         config.background.backgroundColor = color
         key.configuration = config
