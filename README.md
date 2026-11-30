@@ -29,7 +29,7 @@ YaH 是 iOS 中文键盘和 macOS 输入法。两端内置 Rime 雾凇拼音，�
 - **语音听写**支持从键盘发起单次听写、开启连续听写，也可用 Siri 或快捷指令开始录音。
 - **词库和输入方案**支持导入社区 Rime 方案、添加个人词条和导出个人词库。
 
-查看 [iOS 使用指南](docs/ios-guide.md)，了解输入示例、词库导入及语音权限与转写设置。
+查看 [iOS 使用指南](docs/ios-guide.md)，了解输入示例、词库导入及语音权限与转写设置。每个 TestFlight 构建的改动见 [更新日志](CHANGELOG.md)。
 
 ## 开发与维护
 
@@ -37,7 +37,7 @@ YaH 是 iOS 中文键盘和 macOS 输入法。两端内置 Rime 雾凇拼音，�
 
 - [设计与设备验收手册](DESIGN-AND-EXECUTION.md)
 - [iOS 键盘回归测试](Tests/KeyboardUI/README.md)
-- [TestFlight 打包操作报告](TESTFLIGHT.md)
+- [TestFlight 发布流程](TESTFLIGHT.md)
 
 ## 雾凇拼音数据
 
