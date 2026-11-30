@@ -488,7 +488,7 @@ final class KeyboardController: UIInputViewController {
         statusHeight.isActive = true
         voiceStatusHeightConstraint = statusHeight
 
-        voicePanel.isHidden = true
+        voicePanel.hide()
         voicePanel.onCancel = { [weak self] in self?.cancelActiveVoice() }
         voicePanel.onStop = { [weak self] in self?.stopActiveVoice() }
         voicePanel.onEndStandby = { [weak self] in self?.endStandby() }
@@ -745,7 +745,7 @@ final class KeyboardController: UIInputViewController {
                 )
             }
         } else {
-            voicePanel.isHidden = true
+            voicePanel.hide()
             mainToolbar?.isHidden = false
             rows.isHidden = !candidatePanel.isHidden || !settingsPanel.isHidden
         }
@@ -851,6 +851,7 @@ final class KeyboardController: UIInputViewController {
         voiceTimer?.invalidate()
         voiceTimer = nil
         if let token = voiceStateToken { notify_cancel(token); voiceStateToken = nil }
+        voicePanel.hide()
     }
 
     override func textDidChange(_ textInput: UITextInput?) {
@@ -1744,20 +1745,26 @@ final class KeyboardController: UIInputViewController {
     }
 }
 
-/// Keeps the candidate scroll view and the stop target independently accessible.
 private final class KeyboardOrbWaveformView: UIView {
-    private var targetLevels: [Float] = []
-    private var displayLevels: [CGFloat] = Array(repeating: 0.12, count: 7)
-    private var haloScale: CGFloat = 1.0
+    enum Mode { case idle, starting, listening, finishing }
+
+    // CADisplayLink retains its target. Keep the target from retaining the view.
+    private final class AnimationTarget: NSObject {
+        weak var orb: KeyboardOrbWaveformView?
+
+        @MainActor @objc func step(_ link: CADisplayLink) {
+            orb?.step(at: link.timestamp)
+        }
+    }
+
+    private static let barProfile: [CGFloat] = [0.30, 0.49, 0.73, 1, 0.81, 0.55, 0.27]
+    private var samples: [Float] = []
+    private var barLevels = barProfile.map { $0 * 0.82 }
     private var energy: CGFloat = 0
     private var displayLink: CADisplayLink?
-    private var phase: CGFloat = 0
-    private var reduceMotion = false
-
-    enum Mode { case idle, starting, listening, finishing }
-    var mode: Mode = .idle {
-        didSet { updateDisplayLink(); setNeedsDisplay() }
-    }
+    private var lastFrame: CFTimeInterval?
+    private var elapsed: CGFloat = 0
+    private var mode: Mode = .idle
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1765,6 +1772,10 @@ private final class KeyboardOrbWaveformView: UIView {
         backgroundColor = .clear
         contentMode = .redraw
         isUserInteractionEnabled = false
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateAnimation),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil
+        )
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1773,137 +1784,110 @@ private final class KeyboardOrbWaveformView: UIView {
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        updateDisplayLink()
+        updateAnimation()
     }
 
-    override var isHidden: Bool {
-        didSet { updateDisplayLink() }
-    }
-
-    func update(levels: [Float], mode: Mode, reduceMotion: Bool) {
-        self.targetLevels = levels
-        self.mode = mode
-        self.reduceMotion = reduceMotion
-        if reduceMotion || mode == .idle {
-            displayLevels = [0.18, 0.36, 0.62, 0.82, 0.62, 0.36, 0.18]
-            haloScale = 1.0
-            energy = 0
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
             setNeedsDisplay()
-        } else {
-            updateDisplayLink()
         }
     }
 
-    private func updateDisplayLink() {
-        let shouldRun = window != nil && !isHidden && mode != .idle && !reduceMotion
-        if shouldRun {
-            if displayLink == nil {
-                let link = CADisplayLink(target: self, selector: #selector(step))
-                link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
-                link.add(to: .main, forMode: .common)
-                displayLink = link
-            }
-        } else {
+    func update(levels: [Float], mode: Mode) {
+        samples = Array(levels.suffix(Self.barProfile.count))
+        guard self.mode != mode else { return }
+        self.mode = mode
+        updateAnimation()
+    }
+
+    @objc private func updateAnimation() {
+        guard window != nil, mode != .idle, !UIAccessibility.isReduceMotionEnabled else {
             displayLink?.invalidate()
             displayLink = nil
+            lastFrame = nil
+            elapsed = 0
+            energy = 0
+            barLevels = Self.barProfile.map { $0 * 0.82 }
+            setNeedsDisplay()
+            return
         }
+
+        guard displayLink == nil else { return }
+        let target = AnimationTarget()
+        target.orb = self
+        let link = CADisplayLink(target: target, selector: #selector(AnimationTarget.step(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
     }
 
-    @objc private func step() {
-        phase += mode == .finishing ? 0.14 : 0.11
-        let count = displayLevels.count
-        let mid = CGFloat(count - 1) / 2
-        let recent = Array(targetLevels.suffix(7))
-        let peak = min(1, CGFloat(recent.max() ?? 0) * 1.6)
-        let average = min(1, CGFloat(recent.reduce(0, +)) / CGFloat(max(1, recent.count)) * 2.2)
-        let targetEnergy: CGFloat
-        switch mode {
-        case .listening: targetEnergy = max(peak * 0.6 + average * 0.4, 0.04 * (0.5 + 0.5 * sin(phase * 0.9)))
-        case .starting, .finishing: targetEnergy = 0.22 + 0.16 * sin(phase * 0.8)
-        case .idle: targetEnergy = 0
-        }
-        energy += (targetEnergy - energy) * (targetEnergy > energy ? 0.45 : 0.12)
+    private func step(at timestamp: CFTimeInterval) {
+        let delta = CGFloat(min(0.05, timestamp - (lastFrame ?? timestamp)))
+        lastFrame = timestamp
+        elapsed += delta
 
-        let targetHalo: CGFloat
-        switch mode {
-        case .listening:
-            let idlePulse = 0.04 * (0.5 + 0.5 * sin(phase * 0.9))
-            targetHalo = 1.06 + idlePulse + min(0.45, peak * 0.5)
-        case .starting, .finishing:
-            targetHalo = 1.10 + 0.10 * (0.5 + 0.5 * sin(phase * 1.2))
-        case .idle:
-            targetHalo = 1.0
-        }
-        haloScale += (targetHalo - haloScale) * (targetHalo > haloScale ? 0.28 : 0.14)
+        let peak = mode == .listening ? CGFloat(samples.suffix(3).max() ?? 0) : 0
+        let targetEnergy = min(1, peak * 1.6)
+        let energySpeed: CGFloat = targetEnergy > energy ? 19 : 7
+        energy += (targetEnergy - energy) * (1 - exp(-energySpeed * delta))
 
-        for i in 0..<count {
-            let distance = abs(CGFloat(i) - mid) / max(1, mid)
-            let envelope = 0.28 + 0.72 * cos(distance * .pi * 0.48)
-            let desired: CGFloat
-            switch mode {
-            case .listening:
-                let sample: CGFloat
-                if recent.isEmpty {
-                    sample = 0
-                } else {
-                    let idx = min(recent.count - 1, max(0, Int((1 - distance) * CGFloat(recent.count - 1))))
-                    sample = CGFloat(recent[idx])
-                }
-                let breath = (0.18 + 0.10 * sin(phase + CGFloat(i) * 0.7)) * envelope
-                let voice = sample * envelope * (0.85 + 0.25 * sin(phase * 2.2 + CGFloat(i) * 0.9))
-                desired = min(1.0, max(breath, voice * 1.35))
-            case .starting, .finishing:
-                let wave = 0.5 + 0.5 * sin(phase * 1.8 - CGFloat(i) * 0.65)
-                desired = (0.20 + 0.45 * wave) * envelope
-            case .idle:
-                desired = 0.15 * envelope
-            }
-            let smoothing: CGFloat = desired > displayLevels[i] ? 0.36 : 0.18
-            displayLevels[i] += (desired - displayLevels[i]) * smoothing
+        for index in barLevels.indices {
+            let offset = CGFloat(index)
+            let wave = 0.5 + 0.5 * sin(elapsed * (10 + offset * 0.65) - offset * 0.85)
+            let sample = samples.isEmpty ? 0 : CGFloat(samples[index * (samples.count - 1) / (barLevels.count - 1)])
+            let speech = mode == .listening ? min(1, max(sample * 1.65, energy * 0.65)) : 0
+            let restingHeight = mode == .listening ? 0.42 : 0.30
+            let target = Self.barProfile[index] * min(1.18, restingHeight + 0.43 * wave + speech * (0.26 + 0.35 * wave))
+            barLevels[index] += (target - barLevels[index]) * (1 - exp(-22 * delta))
         }
         setNeedsDisplay()
     }
 
     override func draw(_ rect: CGRect) {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let orbDiameter = min(bounds.width, bounds.height) * 0.66
-        let orbRadius = orbDiameter / 2
+        let radius = min(bounds.width, bounds.height) / 2
+        guard radius > 1 else { return }
+        let coreRadius = radius * (0.64 + energy * 0.045)
+        let ink = UIColor.label.resolvedColor(with: traitCollection)
+        let dark = traitCollection.userInterfaceStyle == .dark
 
-        // Layered ripples expand with voice energy
-        let label = UIColor.label.resolvedColor(with: traitCollection)
-        for (index, alpha) in [(2, CGFloat(0.07)), (1, CGFloat(0.12)), (0, CGFloat(0.2))] {
-            let ripple = min(min(bounds.width, bounds.height) / 2, orbRadius * (1 + (haloScale - 1) * (1 + CGFloat(index) * 0.5)))
-            let fade = alpha * (0.6 + 0.4 * min(1, energy * 2))
-            label.withAlphaComponent(fade).setFill()
-            UIBezierPath(arcCenter: center, radius: ripple, startAngle: 0, endAngle: .pi * 2, clockwise: true).fill()
+        drawCircle(at: center, radius: radius * (0.78 + energy * 0.04), color: ink.withAlphaComponent(0.08))
+
+        if displayLink != nil {
+            // Stagger the rings so one is always visible as the previous one fades.
+            for ring in 0..<3 {
+                let progress = (elapsed / 1.55 + CGFloat(ring) / 3).truncatingRemainder(dividingBy: 1)
+                let rippleRadius = coreRadius + (radius - 1 - coreRadius) * progress
+                let alpha = (0.22 + energy * 0.10) * (1 - progress)
+                let circle = circlePath(at: center, radius: rippleRadius)
+                circle.lineWidth = 1.5
+                ink.withAlphaComponent(alpha).setStroke()
+                circle.stroke()
+            }
         }
 
-        // Core orb scales with smoothed voice energy
-        let coreRadius = orbRadius * (1 + 0.14 * energy)
-        let coreDiameter = coreRadius * 2
-        let orbColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.95, alpha: 1) : UIColor(white: 0.08, alpha: 1) }
-        orbColor.resolvedColor(with: traitCollection).setFill()
-        UIBezierPath(arcCenter: center, radius: coreRadius, startAngle: 0, endAngle: .pi * 2, clockwise: true).fill()
+        drawCircle(at: center, radius: coreRadius, color: UIColor(white: dark ? 0.95 : 0.09, alpha: 1))
 
-        // 7 crisp vertical capsule bars inside the orb
-        let barColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.08, alpha: 1) : .white }
-        barColor.resolvedColor(with: traitCollection).setFill()
-
-        let count = displayLevels.count
-        let barWidth: CGFloat = 4.2
-        let spacing: CGFloat = 5.6
-        let totalWidth = CGFloat(count) * barWidth + CGFloat(count - 1) * spacing
-        let startX = center.x - totalWidth / 2
-        let maxBarHeight = coreDiameter * 0.44
-        let minBarHeight = barWidth
-
-        for i in 0..<count {
-            let level = displayLevels[i]
-            let height = max(minBarHeight, minBarHeight + level * (maxBarHeight - minBarHeight))
-            let x = startX + CGFloat(i) * (barWidth + spacing)
-            let y = center.y - height / 2
-            UIBezierPath(roundedRect: CGRect(x: x, y: y, width: barWidth, height: height), cornerRadius: barWidth / 2).fill()
+        UIColor(white: dark ? 0.07 : 0.98, alpha: 1).setFill()
+        let diameter = coreRadius * 2
+        let barWidth = diameter * 0.036
+        let pitch = diameter * 0.074
+        let startX = center.x - (CGFloat(barLevels.count - 1) * pitch + barWidth) / 2
+        for (index, level) in barLevels.enumerated() {
+            let height = max(barWidth, diameter * 0.44 * level)
+            let bar = CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height)
+            UIBezierPath(roundedRect: bar, cornerRadius: barWidth / 2).fill()
         }
+    }
+
+    private func drawCircle(at center: CGPoint, radius: CGFloat, color: UIColor) {
+        color.setFill()
+        circlePath(at: center, radius: radius).fill()
+    }
+
+    private func circlePath(at center: CGPoint, radius: CGFloat) -> UIBezierPath {
+        UIBezierPath(ovalIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
     }
 }
 
@@ -1992,6 +1976,8 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         permissionContent.isHidden = true
         addSubview(permissionContent)
 
+        let preferredOrbSize = orbView.widthAnchor.constraint(equalToConstant: 220)
+        preferredOrbSize.priority = .defaultHigh
         NSLayoutConstraint.activate([
             activeContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             activeContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -2008,11 +1994,14 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
             draftLabel.trailingAnchor.constraint(equalTo: activeContainer.trailingAnchor, constant: -48),
 
             orbView.centerXAnchor.constraint(equalTo: activeContainer.centerXAnchor),
-            orbView.centerYAnchor.constraint(equalTo: activeContainer.centerYAnchor, constant: -10),
-            orbView.widthAnchor.constraint(equalToConstant: 168),
-            orbView.heightAnchor.constraint(equalToConstant: 168),
+            orbView.centerYAnchor.constraint(equalTo: activeContainer.centerYAnchor, constant: -8),
+            orbView.topAnchor.constraint(greaterThanOrEqualTo: draftLabel.bottomAnchor, constant: 2),
+            orbView.widthAnchor.constraint(lessThanOrEqualTo: activeContainer.widthAnchor, constant: -24),
+            orbView.heightAnchor.constraint(equalTo: orbView.widthAnchor),
+            preferredOrbSize,
 
-            statusLabel.topAnchor.constraint(equalTo: orbView.bottomAnchor, constant: 2),
+            statusLabel.topAnchor.constraint(equalTo: orbView.bottomAnchor, constant: 4),
+            statusLabel.bottomAnchor.constraint(lessThanOrEqualTo: activeContainer.bottomAnchor, constant: -8),
             statusLabel.leadingAnchor.constraint(equalTo: activeContainer.leadingAnchor, constant: 16),
             statusLabel.trailingAnchor.constraint(equalTo: activeContainer.trailingAnchor, constant: -16),
 
@@ -2043,6 +2032,12 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         ])
     }
 
+    func hide() {
+        isHidden = true
+        directMode = nil
+        orbView.update(levels: [], mode: .idle)
+    }
+
     func renderDirect(title: String, message: String, levels: [Float], mode: DirectMode, actionTitle: String?) {
         directMode = mode
         let isPermissionOrFailed = (mode == .permissions || mode == .failed)
@@ -2050,7 +2045,7 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         permissionContent.isHidden = !isPermissionOrFailed
 
         if isPermissionOrFailed {
-            orbView.update(levels: [], mode: .idle, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+            orbView.update(levels: [], mode: .idle)
             permissionMessage.text = message
             permissionButton.isHidden = mode != .permissions
             permissionButton.isEnabled = mode == .permissions
@@ -2072,7 +2067,7 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         case .finishing: orbMode = .finishing
         case .permissions, .failed: orbMode = .idle
         }
-        orbView.update(levels: levels, mode: orbMode, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+        orbView.update(levels: levels, mode: orbMode)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
