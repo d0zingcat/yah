@@ -40,6 +40,7 @@ final class KeyboardController: UIInputViewController {
     }
     private var edgeTouches: [EdgeTouch] = []
     private var letterKeys: [LetterButton] = []
+    private let keyPreview = KeyPressPreview()
     private var correctionScheme: Scheme?
     private var correctionCache: [String: String] = [:]
     private var correctionForm: RimeOutputForm?
@@ -861,6 +862,7 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        keyPreview.dismiss()
         stopBackspaceRepeat()
         isKeyboardVisible = false
     }
@@ -1069,6 +1071,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func rebuild() {
+        keyPreview.cancelTracking()
         stopBackspaceRepeat()
         let layout = keyLayout
         renderedKeyLayout = layout
@@ -1137,7 +1140,7 @@ final class KeyboardController: UIInputViewController {
                     continue
                 }
                 let value = shifted && hasLetters ? String(key).uppercased() : String(key)
-                let cap = button(value, style: .letter) { keyboard in
+                let cap = button(value, style: .letter, previewsLetter: hasLetters && key.isLetter) { keyboard in
                     if hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
                         if let commit = keyboard.composition.appendCommunity(Character(value)) { keyboard.commitTypedText(commit) }
                     } else if hasLetters && !keyboard.english && key.isLetter {
@@ -1280,6 +1283,7 @@ final class KeyboardController: UIInputViewController {
         let cap = LetterButton(type: .custom)
         cap.code = code
         _ = styledButton(title, style: .letter, key: cap)
+        if title.count == 1 { configurePreview(for: cap, title: title) }
         cap.addAction(UIAction { [weak self, weak cap] _ in
             guard let self, let cap else { return }
             let prefix = composition.spelling
@@ -1547,9 +1551,27 @@ final class KeyboardController: UIInputViewController {
         edgeTouches.removeAll()
     }
 
-    private func button(_ title: String, style: KeyStyle = .candidate,
+    private func configurePreview(for key: PreviewKeyButton, title: String) {
+        key.updatePreview = { [weak self] key, state in
+            guard let self else { return }
+            switch state {
+            case .pressed: keyPreview.show(title, for: key, in: view, font: keyFont(.letter))
+            case .released: keyPreview.release(key)
+            case .cancelled: keyPreview.cancel(key)
+            }
+        }
+    }
+
+    private func button(_ title: String, style: KeyStyle = .candidate, previewsLetter: Bool = false,
                         action: @escaping (KeyboardController) -> Void) -> UIButton {
-        let key = styledButton(title, style: style)
+        let key: UIButton
+        if previewsLetter {
+            let cap = PreviewKeyButton(type: .custom)
+            key = styledButton(title, style: style, key: cap)
+            configurePreview(for: cap, title: title)
+        } else {
+            key = styledButton(title, style: style)
+        }
         key.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             closeCandidates()
@@ -2884,7 +2906,148 @@ private final class SymbolFlick: UISwipeGestureRecognizer {
     var symbol: Character?
 }
 
-private final class LetterButton: UIButton {
+private class PreviewKeyButton: UIButton {
+    enum PreviewState { case pressed, released, cancelled }
+    var updatePreview: ((PreviewKeyButton, PreviewState) -> Void)?
+    private var touchIsInside = false
+
+    override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let tracking = super.beginTracking(touch, with: event)
+        touchIsInside = tracking
+        if tracking { updatePreview?(self, .pressed) }
+        return tracking
+    }
+
+    override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
+        let tracking = super.continueTracking(touch, with: event)
+        let inside = tracking && bounds.contains(touch.location(in: self))
+        if touchIsInside != inside {
+            touchIsInside = inside
+            updatePreview?(self, inside ? .pressed : .cancelled)
+        }
+        return tracking
+    }
+
+    override func endTracking(_ touch: UITouch?, with event: UIEvent?) {
+        let inside = touch.map { bounds.contains($0.location(in: self)) } ?? false
+        updatePreview?(self, inside ? .released : .cancelled)
+        touchIsInside = false
+        super.endTracking(touch, with: event)
+    }
+
+    override func cancelTracking(with event: UIEvent?) {
+        updatePreview?(self, .cancelled)
+        touchIsInside = false
+        super.cancelTracking(with: event)
+    }
+}
+
+private final class KeyPressPreview: UIView {
+    private let silhouette = CAShapeLayer()
+    private let glyph = UILabel()
+    private weak var source: UIButton?
+    private var shownAt: CFTimeInterval = 0
+    private var dismissal: Task<Void, Never>?
+
+    init() {
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        accessibilityElementsHidden = true
+        layer.addSublayer(silhouette)
+        silhouette.shadowColor = UIColor.black.cgColor
+        silhouette.shadowOpacity = 0.24
+        silhouette.shadowRadius = 4
+        silhouette.shadowOffset = CGSize(width: 0, height: 2)
+        glyph.textAlignment = .center
+        glyph.textColor = .label
+        glyph.adjustsFontSizeToFitWidth = true
+        glyph.minimumScaleFactor = 0.75
+        addSubview(glyph)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func show(_ title: String, for key: UIButton, in container: UIView, font: UIFont) {
+        let cap = key.convert(key.bounds, to: container).insetBy(dx: 2, dy: 3)
+        let width = min(container.bounds.width - 8, max(52, cap.width + 22))
+        let height = min(max(38, cap.height + 5), cap.minY - container.bounds.minY - 3)
+        guard cap.width > 0, cap.height > 0, width > 0, height > 0 else { return }
+        let left = min(max(cap.midX - width / 2, container.bounds.minX + 4), container.bounds.maxX - width - 4)
+        let top = cap.minY - height
+        let frame = CGRect(x: min(left, cap.minX), y: top, width: max(left + width, cap.maxX) - min(left, cap.minX),
+                           height: cap.maxY - top)
+
+        dismiss()
+        source = key
+        shownAt = CACurrentMediaTime()
+        self.frame = frame
+        let bubble = CGRect(x: left - frame.minX, y: 0, width: width, height: max(1, height - 5))
+        let stem = cap.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let path = Self.outline(bubble: bubble, stem: stem)
+        silhouette.path = path.cgPath
+        silhouette.shadowPath = path.cgPath
+        silhouette.fillColor = (container.traitCollection.userInterfaceStyle == .dark
+            ? UIColor(white: 0.38, alpha: 1) : .white).cgColor
+        glyph.font = font.withSize(min(42, font.pointSize * 1.5))
+        glyph.text = title
+        glyph.frame = bubble.insetBy(dx: 4, dy: 0)
+        container.addSubview(self)
+    }
+
+    func release(_ key: UIButton) {
+        guard source === key else { return }
+        // Keep a very quick tap visible for at least a few frames.
+        let remaining = 0.10 - (CACurrentMediaTime() - shownAt)
+        guard remaining > 0 else { dismiss(); return }
+        dismissal = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.dismiss()
+        }
+    }
+
+    func cancel(_ key: UIButton) {
+        if source === key { dismiss() }
+    }
+
+    func cancelTracking() {
+        if dismissal == nil { dismiss() }
+    }
+
+    func dismiss() {
+        dismissal?.cancel()
+        dismissal = nil
+        source = nil
+        removeFromSuperview()
+    }
+
+    private static func outline(bubble: CGRect, stem: CGRect) -> UIBezierPath {
+        let radius = min(9, bubble.height / 2, stem.width / 2, stem.height / 2)
+        let shoulder = min(6, bubble.height / 2)
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: bubble.minX + radius, y: 0))
+        path.addLine(to: CGPoint(x: bubble.maxX - radius, y: 0))
+        path.addQuadCurve(to: CGPoint(x: bubble.maxX, y: radius), controlPoint: CGPoint(x: bubble.maxX, y: 0))
+        path.addLine(to: CGPoint(x: bubble.maxX, y: bubble.maxY - shoulder))
+        path.addCurve(to: CGPoint(x: stem.maxX, y: stem.minY + shoulder),
+                      controlPoint1: CGPoint(x: bubble.maxX, y: bubble.maxY),
+                      controlPoint2: CGPoint(x: stem.maxX, y: stem.minY))
+        path.addLine(to: CGPoint(x: stem.maxX, y: stem.maxY - radius))
+        path.addQuadCurve(to: CGPoint(x: stem.maxX - radius, y: stem.maxY), controlPoint: CGPoint(x: stem.maxX, y: stem.maxY))
+        path.addLine(to: CGPoint(x: stem.minX + radius, y: stem.maxY))
+        path.addQuadCurve(to: CGPoint(x: stem.minX, y: stem.maxY - radius), controlPoint: CGPoint(x: stem.minX, y: stem.maxY))
+        path.addLine(to: CGPoint(x: stem.minX, y: stem.minY + shoulder))
+        path.addCurve(to: CGPoint(x: bubble.minX, y: bubble.maxY - shoulder),
+                      controlPoint1: CGPoint(x: stem.minX, y: stem.minY),
+                      controlPoint2: CGPoint(x: bubble.minX, y: bubble.maxY))
+        path.addLine(to: CGPoint(x: bubble.minX, y: radius))
+        path.addQuadCurve(to: CGPoint(x: bubble.minX + radius, y: 0), controlPoint: CGPoint(x: bubble.minX, y: 0))
+        path.close()
+        return path
+    }
+}
+
+private final class LetterButton: PreviewKeyButton {
     var code: Character?
     private var neighbourPoint: CGPoint?
 
