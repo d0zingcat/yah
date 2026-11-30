@@ -1757,10 +1757,12 @@ private final class KeyboardOrbWaveformView: UIView {
         }
     }
 
-    private static let barProfile: [CGFloat] = [0.30, 0.49, 0.73, 1, 0.81, 0.55, 0.27]
+    private static let barProfile: [CGFloat] = [0.48, 0.68, 0.86, 1, 0.86, 0.68, 0.48]
+    private static let restingBarLevels = barProfile.map { $0 * 0.38 }
     private var samples: [Float] = []
-    private var barLevels = barProfile.map { $0 * 0.82 }
+    private var barLevels = restingBarLevels
     private var energy: CGFloat = 0
+    private var coreScale: CGFloat = 1
     private var displayLink: CADisplayLink?
     private var lastFrame: CFTimeInterval?
     private var elapsed: CGFloat = 0
@@ -1798,6 +1800,8 @@ private final class KeyboardOrbWaveformView: UIView {
         samples = Array(levels.suffix(Self.barProfile.count))
         guard self.mode != mode else { return }
         self.mode = mode
+        elapsed = 0
+        setNeedsDisplay()
         updateAnimation()
     }
 
@@ -1808,7 +1812,8 @@ private final class KeyboardOrbWaveformView: UIView {
             lastFrame = nil
             elapsed = 0
             energy = 0
-            barLevels = Self.barProfile.map { $0 * 0.82 }
+            coreScale = 1
+            barLevels = Self.restingBarLevels
             setNeedsDisplay()
             return
         }
@@ -1827,19 +1832,26 @@ private final class KeyboardOrbWaveformView: UIView {
         lastFrame = timestamp
         elapsed += delta
 
-        let peak = mode == .listening ? CGFloat(samples.suffix(3).max() ?? 0) : 0
-        let targetEnergy = min(1, peak * 1.6)
-        let energySpeed: CGFloat = targetEnergy > energy ? 19 : 7
+        let listening = mode == .listening
+        let peak = listening ? CGFloat(samples.suffix(3).max() ?? 0) : 0
+        let targetEnergy = min(1, peak * 1.4)
+        let energySpeed: CGFloat = targetEnergy > energy ? 22 : 9
         energy += (targetEnergy - energy) * (1 - exp(-energySpeed * delta))
+
+        let breathing = listening ? 0.08 * sin(elapsed * 4.5) : 0
+        let targetScale = 1 + breathing + 0.19 * energy
+        coreScale += (targetScale - coreScale) * (1 - exp(-16 * delta))
 
         for index in barLevels.indices {
             let offset = CGFloat(index)
-            let wave = 0.5 + 0.5 * sin(elapsed * (10 + offset * 0.65) - offset * 0.85)
+            let wave = 0.5 + 0.5 * sin(elapsed * (12 + offset * 0.8) - offset * 1.15)
             let sample = samples.isEmpty ? 0 : CGFloat(samples[index * (samples.count - 1) / (barLevels.count - 1)])
-            let speech = mode == .listening ? min(1, max(sample * 1.65, energy * 0.65)) : 0
-            let restingHeight = mode == .listening ? 0.42 : 0.30
-            let target = Self.barProfile[index] * min(1.18, restingHeight + 0.43 * wave + speech * (0.26 + 0.35 * wave))
-            barLevels[index] += (target - barLevels[index]) * (1 - exp(-22 * delta))
+            let speech = min(1, sample * 1.5 + energy * 0.35)
+            let target = listening
+                ? Self.barProfile[index] * (0.16 + 0.34 * wave + speech * (0.19 + 0.45 * wave))
+                : Self.restingBarLevels[index]
+            let speed: CGFloat = target > barLevels[index] ? 28 : 16
+            barLevels[index] += (target - barLevels[index]) * (1 - exp(-speed * delta))
         }
         setNeedsDisplay()
     }
@@ -1848,13 +1860,14 @@ private final class KeyboardOrbWaveformView: UIView {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
         let radius = min(bounds.width, bounds.height) / 2
         guard radius > 1 else { return }
-        let coreRadius = radius * (0.64 + energy * 0.045)
+        let coreRadius = radius * 0.60 * coreScale
         let ink = UIColor.label.resolvedColor(with: traitCollection)
         let dark = traitCollection.userInterfaceStyle == .dark
+        let finishing = mode == .finishing
 
-        drawCircle(at: center, radius: radius * (0.78 + energy * 0.04), color: ink.withAlphaComponent(0.08))
+        drawCircle(at: center, radius: radius * (0.82 + energy * 0.04), color: ink.withAlphaComponent(dark ? 0.18 : 0.08))
 
-        if displayLink != nil {
+        if !finishing, displayLink != nil {
             // Stagger the rings so one is always visible as the previous one fades.
             for ring in 0..<3 {
                 let progress = (elapsed / 1.55 + CGFloat(ring) / 3).truncatingRemainder(dividingBy: 1)
@@ -1867,18 +1880,40 @@ private final class KeyboardOrbWaveformView: UIView {
             }
         }
 
-        drawCircle(at: center, radius: coreRadius, color: UIColor(white: dark ? 0.95 : 0.09, alpha: 1))
+        drawCircle(at: center, radius: coreRadius, color: UIColor(white: 0.07, alpha: 1))
 
-        UIColor(white: dark ? 0.07 : 0.98, alpha: 1).setFill()
+        if finishing {
+            drawLoadingRing(at: center, radius: radius * 0.24)
+            return
+        }
+
+        UIColor(white: 0.98, alpha: 1).setFill()
         let diameter = coreRadius * 2
-        let barWidth = diameter * 0.036
-        let pitch = diameter * 0.074
+        let barWidth = diameter * 0.047
+        let pitch = diameter * 0.088
         let startX = center.x - (CGFloat(barLevels.count - 1) * pitch + barWidth) / 2
         for (index, level) in barLevels.enumerated() {
-            let height = max(barWidth, diameter * 0.44 * level)
+            let height = max(barWidth, diameter * 0.55 * level)
             let bar = CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height)
             UIBezierPath(roundedRect: bar, cornerRadius: barWidth / 2).fill()
         }
+    }
+
+    private func drawLoadingRing(at center: CGPoint, radius: CGFloat) {
+        let lineWidth = max(2, radius * 0.16)
+        let track = circlePath(at: center, radius: radius)
+        track.lineWidth = lineWidth
+        UIColor.white.withAlphaComponent(0.22).setStroke()
+        track.stroke()
+
+        let rotation = (elapsed / 0.9).truncatingRemainder(dividingBy: 1) * 2 * .pi
+        let startAngle = rotation - .pi / 2
+        let arc = UIBezierPath(arcCenter: center, radius: radius, startAngle: startAngle,
+                               endAngle: startAngle + .pi * 0.7, clockwise: true)
+        arc.lineWidth = lineWidth
+        arc.lineCapStyle = .round
+        UIColor.white.setStroke()
+        arc.stroke()
     }
 
     private func drawCircle(at center: CGPoint, radius: CGFloat, color: UIColor) {
