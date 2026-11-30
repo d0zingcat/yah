@@ -1991,8 +1991,8 @@ private final class KeyboardOrbWaveformView: UIView {
         let energySpeed: CGFloat = targetEnergy > energy ? 18 : 10
         energy += (targetEnergy - energy) * (1 - exp(-energySpeed * delta))
 
-        let breathing = listening ? 0.01 * sin(elapsed * 1.6) * (1 - energy) : 0
-        let targetScale = 1 + breathing + 0.25 * energy
+        let breathing = listening ? 0.006 * sin(elapsed * 1.6) * (1 - energy) : 0
+        let targetScale = 1 + breathing + 0.035 * energy
         coreScale += (targetScale - coreScale) * (1 - exp(-12 * delta))
         ripplePhase += delta * (1 + energy * 1.3) / 1.55
 
@@ -2010,52 +2010,74 @@ private final class KeyboardOrbWaveformView: UIView {
 
     override func draw(_ rect: CGRect) {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let radius = min(bounds.width, bounds.height) / 2
-        guard radius > 1 else { return }
-        let coreRadius = radius * 0.60 * coreScale
+        guard bounds.width > 1, bounds.height > 1 else { return }
         let ink = UIColor.label.resolvedColor(with: traitCollection)
-        let dark = traitCollection.userInterfaceStyle == .dark
         let finishing = mode == .finishing
 
-        drawCircle(at: center, radius: radius * (0.82 + energy * 0.04), color: ink.withAlphaComponent(dark ? 0.18 : 0.08))
+        let pillSize = CGSize(width: min(220, bounds.width - 4), height: min(84, bounds.height - 4))
+        let baseRect = CGRect(
+            x: center.x - pillSize.width / 2,
+            y: center.y - pillSize.height / 2,
+            width: pillSize.width,
+            height: pillSize.height
+        )
+        let pulse = coreScale
+        let coreRect = CGRect(
+            x: center.x - baseRect.width * pulse / 2,
+            y: center.y - baseRect.height * pulse / 2,
+            width: baseRect.width * pulse,
+            height: baseRect.height * pulse
+        )
+        let fill = UIColor { traits in
+            traits.userInterfaceStyle == .dark
+                ? UIColor(white: 0.90, alpha: 1)
+                : UIColor(white: 0.97, alpha: 1)
+        }
 
         if !finishing, displayLink != nil {
-            // Stagger the rings so one is always visible as the previous one fades.
             for ring in 0..<3 {
                 let progress = (ripplePhase + CGFloat(ring) / 3).truncatingRemainder(dividingBy: 1)
-                let rippleRadius = coreRadius + (radius - 1 - coreRadius) * progress
-                let alpha = (0.22 + energy * 0.18) * (1 - progress)
-                let circle = circlePath(at: center, radius: rippleRadius)
-                circle.lineWidth = 1.5
+                let expansion = 4 + progress * 12
+                let rippleRect = coreRect.insetBy(dx: -expansion, dy: -expansion * 0.55)
+                let alpha = (0.12 + energy * 0.10) * (1 - progress)
+                let ripple = UIBezierPath(roundedRect: rippleRect, cornerRadius: rippleRect.height / 2)
+                ripple.lineWidth = 1.25
                 ink.withAlphaComponent(alpha).setStroke()
-                circle.stroke()
+                ripple.stroke()
             }
         }
 
-        drawCircle(at: center, radius: coreRadius, color: UIColor(white: 0.07, alpha: 1))
+        fill.setFill()
+        UIBezierPath(roundedRect: coreRect, cornerRadius: coreRect.height / 2).fill()
 
         if finishing {
-            drawLoadingRing(at: center, radius: radius * 0.24)
+            drawLoadingRing(at: center, radius: 12, color: ink)
             return
         }
 
-        UIColor(white: 0.98, alpha: 1).setFill()
-        let diameter = coreRadius * 2
-        let barWidth = diameter * 0.047
-        let pitch = diameter * 0.088
-        let startX = center.x - (CGFloat(barLevels.count - 1) * pitch + barWidth) / 2
+        let icon = UIImage(
+            systemName: "mic.fill",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)
+        )
+        let iconRect = CGRect(x: center.x - 59, y: center.y - 13, width: 26, height: 26)
+        icon?.withTintColor(ink, renderingMode: .alwaysOriginal).draw(in: iconRect)
+
+        let barWidth: CGFloat = 3
+        let pitch: CGFloat = 9
+        let startX = center.x - 20
         for (index, level) in barLevels.enumerated() {
-            let height = max(barWidth, diameter * 0.55 * level)
+            let height = max(4, 34 * level)
             let bar = CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height)
+            ink.withAlphaComponent(0.82).setFill()
             UIBezierPath(roundedRect: bar, cornerRadius: barWidth / 2).fill()
         }
     }
 
-    private func drawLoadingRing(at center: CGPoint, radius: CGFloat) {
+    private func drawLoadingRing(at center: CGPoint, radius: CGFloat, color: UIColor) {
         let lineWidth = max(2, radius * 0.16)
         let track = circlePath(at: center, radius: radius)
         track.lineWidth = lineWidth
-        UIColor.white.withAlphaComponent(0.22).setStroke()
+        color.withAlphaComponent(0.22).setStroke()
         track.stroke()
 
         let rotation = (elapsed / 0.9).truncatingRemainder(dividingBy: 1) * 2 * .pi
@@ -2064,7 +2086,7 @@ private final class KeyboardOrbWaveformView: UIView {
                                endAngle: startAngle + .pi * 0.7, clockwise: true)
         arc.lineWidth = lineWidth
         arc.lineCapStyle = .round
-        UIColor.white.setStroke()
+        color.setStroke()
         arc.stroke()
     }
 
@@ -2184,7 +2206,7 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
             orbView.centerYAnchor.constraint(equalTo: activeContainer.centerYAnchor, constant: -8),
             orbView.topAnchor.constraint(greaterThanOrEqualTo: draftLabel.bottomAnchor, constant: 2),
             orbView.widthAnchor.constraint(lessThanOrEqualTo: activeContainer.widthAnchor, constant: -24),
-            orbView.heightAnchor.constraint(equalTo: orbView.widthAnchor),
+            orbView.heightAnchor.constraint(equalToConstant: 88),
             preferredOrbSize,
 
             statusLabel.topAnchor.constraint(equalTo: orbView.bottomAnchor, constant: 4),
