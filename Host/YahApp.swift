@@ -27,6 +27,8 @@ struct YahApp: App {
 private struct YahRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("yahKeyboardOnboardingCompleted") private var onboardingCompleted = false
+    @AppStorage(L10n.preferenceKey, store: L10n.sharedDefaults)
+    private var interfaceLanguage = L10n.Language.system
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @State private var keyboardActivated = false
     @State private var showingSettings = false
@@ -37,6 +39,7 @@ private struct YahRootView: View {
             if onboardingCompleted {
                 InputDashboardView(keyboardActivated: keyboardActivated, showSettings: $showingSettings) {
                     VoiceSetupView(
+                        interfaceLanguage: $interfaceLanguage,
                         incomingURL: incomingVoiceURL,
                         onShowOnboarding: {
                             onboardingCompleted = false
@@ -57,6 +60,7 @@ private struct YahRootView: View {
                 .transition(.opacity)
             }
         }
+        .environment(\.locale, L10n.locale(for: interfaceLanguage))
         .animation(.easeInOut(duration: 0.25), value: onboardingCompleted)
         .onChange(of: showingSettings) { showing in
             if !showing { incomingVoiceURL = nil }
@@ -99,11 +103,11 @@ private struct YahKeyboardOnboarding: View {
         .string(forKey: "scheme") ?? "rime_ice"
     @FocusState private var inputFocused: Bool
 
-    private let schemes: [(id: String, title: String)] = [
-        ("rime_ice", "全拼"),
-        ("yah_t9", "九宫格"),
-        ("yah_xiaohe", "小鹤双拼"),
-        ("yah_ziranma", "自然码双拼")
+    private let schemes: [(id: String, chinese: String, english: String)] = [
+        ("rime_ice", "全拼", "Full Pinyin"),
+        ("yah_t9", "九宫格", "9-Key Pinyin"),
+        ("yah_xiaohe", "小鹤双拼", "Xiaohe Double Pinyin"),
+        ("yah_ziranma", "自然码双拼", "Ziranma Double Pinyin")
     ]
 
     init(keyboardActivated: Bool, onEnterSettings: @escaping () -> Void) {
@@ -141,13 +145,13 @@ private struct YahKeyboardOnboarding: View {
 
     private var enableKeyboard: some View {
         VStack(spacing: 20) {
-            Text("第一步 · 启用 YaH 输入法")
+            Text(L10n.text("第一步 · 启用 YaH 输入法", "Step 1 · Enable the YaH keyboard"))
                 .font(.title2.bold())
                 .multilineTextAlignment(.center)
             VStack(alignment: .leading, spacing: 14) {
-                Label("打开「设置」→「YaH」→「键盘」", systemImage: "1.circle.fill")
-                Label("开启「YaH」与「允许完全访问」", systemImage: "2.circle.fill")
-                Text("如果没有看到「键盘」选项，请退出并重新打开系统设置。允许完全访问用于键盘内语音识别及方案同步。")
+                Label(L10n.text("打开「设置」→「YaH」→「键盘」", "Open Settings → YaH → Keyboards"), systemImage: "1.circle.fill")
+                Label(L10n.text("开启「YaH」与「允许完全访问」", "Turn on YaH and Allow Full Access"), systemImage: "2.circle.fill")
+                Text(L10n.text("如果没有看到「键盘」选项，请退出并重新打开系统设置。允许完全访问用于键盘内语音识别及方案同步。", "If Keyboards is missing, close and reopen Settings. Full Access enables dictation from the keyboard and syncs input schemes."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -159,15 +163,15 @@ private struct YahKeyboardOnboarding: View {
                 guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
                 UIApplication.shared.open(url)
             } label: {
-                Label("去设置中开启  ›", systemImage: "gearshape")
+                Label(L10n.text("去设置中开启  ›", "Open Settings  ›"), systemImage: "gearshape")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
 
-            Button("我已启用，下一步") { step = 2 }
+            Button(L10n.text("我已启用，下一步", "YaH is enabled. Next")) { step = 2 }
                 .buttonStyle(.bordered)
-            Button("稍后进入 YaH 设置", action: onEnterSettings)
+            Button(L10n.text("稍后进入 YaH 设置", "Skip to YaH settings"), action: onEnterSettings)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -175,20 +179,20 @@ private struct YahKeyboardOnboarding: View {
 
     private var switchKeyboard: some View {
         VStack(spacing: 20) {
-            Text("第二步 · 切换到 YaH 输入法")
+            Text(L10n.text("第二步 · 切换到 YaH 输入法", "Step 2 · Switch to the YaH keyboard"))
                 .font(.title2.bold())
                 .multilineTextAlignment(.center)
-            Text("点按下方输入框调出键盘，再长按 🌐 地球键并选择 YaH。")
+            Text(L10n.text("点按下方输入框调出键盘，再长按 🌐 地球键并选择 YaH。", "Tap the field below to open the keyboard, then touch and hold the 🌐 globe key and select YaH."))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             VStack(spacing: 8) {
-                Text("长按 🌐 切换到 YaH 输入法")
+                Text(L10n.text("长按 🌐 切换到 YaH 输入法", "Touch and hold 🌐 to switch to YaH"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(YahTheme.accent)
-                TextField("点此调出键盘", text: .constant(""))
+                TextField(L10n.text("点此调出键盘", "Tap to open the keyboard"), text: .constant(""))
                     .textFieldStyle(.roundedBorder)
                     .focused($inputFocused)
-                    .accessibilityLabel("键盘切换演示输入框")
+                    .accessibilityLabel(L10n.text("键盘切换演示输入框", "Practice field for switching keyboards"))
             }
             .padding(16)
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
@@ -199,16 +203,16 @@ private struct YahKeyboardOnboarding: View {
                     step = 3
                     inputFocused = false
                 } label: {
-                    Label("继续", systemImage: "checkmark.circle.fill")
+                    Label(L10n.text("继续", "Continue"), systemImage: "checkmark.circle.fill")
                 }
                 .buttonStyle(.borderedProminent)
             } else {
-                ProgressView("等待切换到 YaH 输入法…")
+                ProgressView(L10n.text("等待切换到 YaH 输入法…", "Waiting for the YaH keyboard…"))
                     .tint(YahTheme.accent)
             }
-            Button("返回第一步") { step = 1 }
+            Button(L10n.text("返回第一步", "Back to step 1")) { step = 1 }
                 .buttonStyle(.bordered)
-            Button("稍后进入 YaH 设置", action: onEnterSettings)
+            Button(L10n.text("稍后进入 YaH 设置", "Skip to YaH settings"), action: onEnterSettings)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -219,9 +223,9 @@ private struct YahKeyboardOnboarding: View {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 64))
                 .foregroundStyle(.green)
-            Text("已开启 YaH 输入法")
+            Text(L10n.text("已开启 YaH 输入法", "The YaH keyboard is enabled"))
                 .font(.title2.bold())
-            Text("选择常用输入方案，之后也可在键盘工具栏中随时更改。")
+            Text(L10n.text("选择常用输入方案，之后也可在键盘工具栏中随时更改。", "Choose an input scheme. You can switch schemes anytime from the keyboard toolbar."))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             VStack(spacing: 8) {
@@ -234,7 +238,7 @@ private struct YahKeyboardOnboarding: View {
                         defaults?.set(revision, forKey: "schemeSelectionRevision")
                     } label: {
                         HStack {
-                            Text(scheme.title)
+                            Text(L10n.text(scheme.chinese, scheme.english))
                             Spacer()
                             if selectedScheme == scheme.id {
                                 Image(systemName: "checkmark").foregroundStyle(.tint)
@@ -247,10 +251,10 @@ private struct YahKeyboardOnboarding: View {
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-            Button("进入 YaH 主设置页", action: onEnterSettings)
+            Button(L10n.text("进入 YaH 主设置页", "Open YaH settings"), action: onEnterSettings)
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-            Button("重新查看启用步骤") { step = 1 }
+            Button(L10n.text("重新查看启用步骤", "Review setup steps")) { step = 1 }
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -299,7 +303,25 @@ private struct SaveToastView: View {
 @MainActor
 private struct VoiceSetupView: View {
     private enum Phase { case idle, requestingPermission, recording, transcribing }
+    private struct StatusMessage {
+        let render: () -> String
+
+        init(_ render: @escaping () -> String) {
+            self.render = render
+        }
+
+        init(_ chinese: String, _ english: String) {
+            self.init { L10n.text(chinese, english) }
+        }
+
+        init(_ error: Error) {
+            self.init { error.localizedDescription }
+        }
+    }
+
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
+    @Binding private var interfaceLanguage: L10n.Language
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @AppStorage("voiceStandbyMinutes") private var standbyMinutes = 10
     @State private var configuration = VoiceConfiguration.defaults
@@ -310,7 +332,7 @@ private struct VoiceSetupView: View {
     @AppStorage("deliverRecognizedSpeech") private var deliverRecognizedSpeech = false
     @State private var transcript = ""
     @State private var draft = ""
-    @State private var message = ""
+    @State private var message: StatusMessage?
     @State private var phase = Phase.idle
     @State private var transcriptionTask: Task<Void, Never>?
     private struct PendingSpeech: Codable {
@@ -359,8 +381,8 @@ private struct VoiceSetupView: View {
     @State private var saveSucceeded = false
     private let onShowOnboarding: () -> Void
     private enum SaveState { case idle, saving, saved }
-    private struct SaveToast: Equatable {
-        let text: String
+    private struct SaveToast {
+        let message: StatusMessage
         let succeeded: Bool
     }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -368,15 +390,19 @@ private struct VoiceSetupView: View {
     @State private var saveResetTask: Task<Void, Never>?
     @State private var toast: SaveToast?
     @State private var toastTask: Task<Void, Never>?
-    @State private var validationError: String?
+    @State private var validationError: StatusMessage?
     @State private var validationSnapshot: VoiceConfiguration?
     private let incomingURL: URL?
 
     private var standbyStartTitle: String {
-        standbyMinutes == 0 ? "准备单次听写" : "开启语音待机"
+        standbyMinutes == 0
+            ? L10n.text("准备单次听写", "Prepare one recording")
+            : L10n.text("开启语音待机", "Start dictation standby")
     }
 
-    init(incomingURL: URL? = nil, onShowOnboarding: @escaping () -> Void = {}) {
+    init(interfaceLanguage: Binding<L10n.Language>, incomingURL: URL? = nil,
+         onShowOnboarding: @escaping () -> Void = {}) {
+        _interfaceLanguage = interfaceLanguage
         self.incomingURL = incomingURL
         self.onShowOnboarding = onShowOnboarding
     }
@@ -386,7 +412,7 @@ private struct VoiceSetupView: View {
             .accessibilityHidden(handoffOverlay != nil)
             .overlay(alignment: .top) {
                 if let toast {
-                    SaveToastView(text: toast.text, succeeded: toast.succeeded)
+                    SaveToastView(text: toast.message.render(), succeeded: toast.succeeded)
                         .padding(.top, 8)
                         .padding(.horizontal, 16)
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -412,11 +438,11 @@ private struct VoiceSetupView: View {
     private var saveButtonLabel: some View {
         switch saveState {
         case .idle:
-            Text("保存配置")
+            Text(L10n.text("保存配置", "Save configuration"))
         case .saving:
             HStack(spacing: 8) {
                 ProgressView()
-                Text("保存配置")
+                Text(L10n.text("保存配置", "Save configuration"))
             }
         case .saved:
             savedLabel
@@ -425,7 +451,7 @@ private struct VoiceSetupView: View {
 
     @ViewBuilder
     private var savedLabel: some View {
-        let label = Label("已保存", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        let label = Label(L10n.text("已保存", "Saved"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
         if #available(iOS 17, *) {
             label.symbolEffect(.bounce, value: saveState)
         } else {
@@ -436,52 +462,69 @@ private struct VoiceSetupView: View {
     private var form: some View {
             Form {
                 Section {
-                    Picker("语音待机时间", selection: $standbyMinutes) {
-                        Text("仅单次（录完即停）").tag(0)
-                        Text("3 分钟（免跳转）").tag(3)
-                        Text("10 分钟（免跳转）").tag(10)
+                    Picker(L10n.text("界面语言", "Interface language"), selection: $interfaceLanguage) {
+                        Text(L10n.text("跟随系统", "System")).tag(L10n.Language.system)
+                        Text("简体中文").tag(L10n.Language.simplifiedChinese)
+                        Text("English").tag(L10n.Language.english)
                     }
-                    Toggle("开始后自动返回原应用", isOn: $autoReturnToHostApp)
-                    Text("支持微信、信息、备忘录等常用应用；其他应用请点左上角返回。")
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("interface-language-picker")
+                }
+                Section {
+                    Picker(L10n.text("语音待机时间", "Dictation standby"), selection: $standbyMinutes) {
+                        Text(L10n.text("仅单次（录完即停）", "One recording")).tag(0)
+                        ForEach([3, 10], id: \.self) { minutes in
+                            let duration = minutes.formatted(.number.locale(locale))
+                            Text(L10n.text("\(duration) 分钟（免跳转）", "\(duration) minutes")).tag(minutes)
+                        }
+                    }
+                    Toggle(L10n.text("开始后自动返回原应用", "Auto-return to the previous app"), isOn: $autoReturnToHostApp)
+                    Text(L10n.text("支持微信、信息、备忘录等常用应用；其他应用请点左上角返回。", "Works with common apps such as WeChat, Messages, and Notes. For other apps, tap the return link in the top left."))
                         .font(.footnote).foregroundStyle(.secondary)
                     if let active = standby.session {
                         HStack {
-                            Label(standbyMinutes == 0 ? "单次听写已就绪" : "连续听写已开启", systemImage: "mic.fill")
+                            Label(standbyMinutes == 0
+                                ? L10n.text("单次听写已就绪", "Ready for one recording")
+                                : L10n.text("连续听写已开启", "Continuous dictation is on"), systemImage: "mic.fill")
                                 .foregroundStyle(YahTheme.accent)
                             Spacer()
                             Text(timerInterval: min(Date(), active.expires)...active.expires, countsDown: true)
                                 .monospacedDigit().fixedSize()
                         }
-                        Text("回到原输入框，点 YaH 键盘上的麦克风开始说话，再点停止即可输入。")
+                        Text(L10n.text("回到原输入框，点 YaH 键盘上的麦克风开始说话，再点停止即可输入。", "Return to the text field, tap the microphone on the YaH keyboard to start speaking, then tap Stop to insert the text."))
                             .font(.footnote)
-                        Button(standbyMinutes == 0 ? "结束单次听写" : "结束连续听写") { endStandby() }
+                        Button(standbyMinutes == 0
+                            ? L10n.text("结束单次听写", "End one recording")
+                            : L10n.text("结束连续听写", "End continuous dictation")) { endStandby() }
                     } else {
                         Button {
                             enableStandby()
                         } label: {
-                            Label(enablingStandby ? "正在准备麦克风…" : standbyStartTitle, systemImage: "mic")
+                            Label(enablingStandby
+                                ? L10n.text("正在准备麦克风…", "Preparing the microphone…")
+                                : standbyStartTitle, systemImage: "mic")
                         }
                         .disabled(phase != .idle || enablingStandby)
-                        Text("先在系统设置 → 通用 → 键盘 → 键盘 → YaH 中开启「允许完全访问」。待机时仅在后台保活且不占用麦克风；只有在键盘上点开始后才会亮起橙点录音，录完即熄灭。")
+                        Text(L10n.text("先在系统设置 → 通用 → 键盘 → 键盘 → YaH 中开启「允许完全访问」。待机时仅在后台保活且不占用麦克风；只有在键盘上点开始后才会亮起橙点录音，录完即熄灭。", "Turn on Allow Full Access in Settings → General → Keyboard → Keyboards → YaH. Standby keeps YaH available in the background. The microphone and orange indicator are active only while recording."))
                             .font(.footnote).foregroundStyle(.secondary)
                     }
-                    if phase == .requestingPermission { ProgressView("正在准备麦克风…") }
-                    if phase == .transcribing { ProgressView("正在转写…") }
+                    if phase == .requestingPermission { ProgressView(L10n.text("正在准备麦克风…", "Preparing the microphone…")) }
+                    if phase == .transcribing { ProgressView(L10n.text("正在转写…", "Transcribing…")) }
                     if phase == .idle, let pending = pendingSpeech {
-                        Button("重试上次转写") { resumeSpeech(pending) }
-                        Button("丢弃上次录音", role: .destructive) {
+                        Button(L10n.text("重试上次转写", "Retry last transcription")) { resumeSpeech(pending) }
+                        Button(L10n.text("丢弃上次录音", "Discard last recording"), role: .destructive) {
                             pending.remove()
                             pendingSpeech = nil
                         }
                     }
-                    if !message.isEmpty {
-                        Text(message)
+                    if let message {
+                        Text(message.render())
                             .foregroundStyle(saveSucceeded ? .green : .red)
                     }
                 }
 
                 Section {
-                    Picker("服务商", selection: $configuration.provider) {
+                    Picker(L10n.text("服务商", "Provider"), selection: $configuration.provider) {
                         ForEach(VoiceConfiguration.Provider.allCases) { provider in
                             Text(provider.displayName).tag(provider)
                         }
@@ -489,57 +532,57 @@ private struct VoiceSetupView: View {
                     SecureField("ElevenLabs API Key", text: $configuration.apiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("转写接口地址", text: $configuration.endpoint)
+                    TextField(L10n.text("转写接口地址", "Transcription endpoint"), text: $configuration.endpoint)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    TextField("模型", text: $configuration.model)
+                    TextField(L10n.text("模型", "Model"), text: $configuration.model)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    TextField("语言代码（可选，如 zh / en）", text: $configuration.language)
+                    TextField(L10n.text("语言代码（可选，如 zh / en）", "Language code (optional, e.g. zh or en)"), text: $configuration.language)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     if configuration.supportsTranscriptCleanup {
                         Toggle(isOn: $configuration.polishTranscript) {
-                            Text("润色转写")
-                            Text("整理标点、断句和重复表达。ElevenLabs 会加收润色费用。")
+                            Text(L10n.text("润色转写", "Polish transcript"))
+                            Text(L10n.text("整理标点、断句和重复表达。ElevenLabs 会加收润色费用。", "Fixes punctuation, sentence breaks, and repetition. ElevenLabs charges extra for this option."))
                         }
                     }
                 } header: {
-                    Text("语音服务")
+                    Text(L10n.text("语音服务", "Dictation service"))
                 } footer: {
                     if let validationError {
-                        Text(validationError).foregroundStyle(.red)
+                        Text(validationError.render()).foregroundStyle(.red)
                     }
                 }
                 .disabled(phase != .idle)
 
                 Section {
                     Button { saveConfiguration() } label: { saveButtonLabel }
-                    Button("清除配置", role: .destructive) { clearConfiguration() }
+                    Button(L10n.text("清除配置", "Clear configuration"), role: .destructive) { clearConfiguration() }
                 } footer: {
-                    Text("API Key 保存在此设备的 Keychain。转写时，录音和密钥都会发送到已保存的接口地址。")
+                    Text(L10n.text("API Key 保存在此设备的 Keychain。转写时，录音和密钥都会发送到已保存的接口地址。", "Your API key is stored in this device’s Keychain. During transcription, YaH sends your recording and API key to the saved endpoint."))
                 }
                 .disabled(phase != .idle)
 
                 Section {
-                    NavigationLink("转写历史") { VoiceHistoryView() }
+                    NavigationLink(L10n.text("转写历史", "Transcript history")) { VoiceHistoryView() }
                 } footer: {
-                    Text("转写结果只保存在本机，可在历史页调整保留天数。")
+                    Text(L10n.text("转写结果只保存在本机，可在历史页调整保留天数。", "Transcripts are stored on this device. You can change how long they’re kept in Transcript history."))
                 }
 
-                Section("拼音键盘") {
-                    Button("查看键盘启用引导", action: onShowOnboarding)
-                    NavigationLink("社区输入方案") { CommunitySchemeSettings() }
-                    Text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。")
+                Section(L10n.text("拼音键盘", "Pinyin keyboard")) {
+                    Button(L10n.text("查看键盘启用引导", "View keyboard setup guide"), action: onShowOnboarding)
+                    NavigationLink(L10n.text("社区输入方案", "Community input schemes")) { CommunitySchemeSettings() }
+                    Text(L10n.text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。", "Add YaH in Settings → General → Keyboard → Keyboards. To use continuous dictation, tap YaH in the list and turn on Allow Full Access."))
                 }
 
-                Section("诊断") {
-                    NavigationLink("语音调试日志") { VoiceDebugLogView() }
+                Section(L10n.text("诊断", "Diagnostics")) {
+                    NavigationLink(L10n.text("语音调试日志", "Dictation debug log")) { VoiceDebugLogView() }
                 }
 
             }
-            .navigationTitle("设置")
+            .navigationTitle(L10n.text("设置", "Settings"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar(.visible, for: .navigationBar)
             .onChange(of: configuration) { value in
@@ -625,12 +668,12 @@ private struct VoiceSetupView: View {
         if url.host == "resume" {
             guard url.pathComponents.count == 3, let id = UUID(uuidString: url.pathComponents[1]),
                   VoiceHandoff.acceptKeyboardLink(url) else {
-                show("请点「重试上次转写」。", succeeded: false)
+                show(.init("请点「重试上次转写」。", "Tap Retry last transcription."), succeeded: false)
                 return
             }
             if phase == .idle { pendingSpeech = PendingSpeech.restore() }
             guard pendingSpeech?.recording == id else {
-                show("这段待转写的录音已结束或过期。", succeeded: false)
+                show(.init("这段待转写的录音已结束或过期。", "The recording is no longer available for transcription."), succeeded: false)
                 return
             }
             requestedRecovery = id
@@ -657,7 +700,9 @@ private struct VoiceSetupView: View {
                 consumeStandbyLaunch()
             } else if phase == .idle {
                 if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
-                show("首次使用，请点「\(standbyStartTitle)」。", succeeded: true)
+                show(.init {
+                    L10n.text("首次使用，请点「\(standbyStartTitle)」。", "Tap “\(standbyStartTitle)” to get set up.")
+                }, succeeded: true)
             }
             return
         }
@@ -666,7 +711,10 @@ private struct VoiceSetupView: View {
             voiceLaunch.request = UUID()
             consumeVoiceLaunch()
         } else if phase == .idle {
-            show("首次使用，请点「开始跨应用语音输入」。下次可直接点键盘麦克风。", succeeded: true)
+            show(.init {
+                L10n.text("首次使用，请点「\(standbyStartTitle)」。下次可直接点键盘麦克风。",
+                          "Tap “\(standbyStartTitle)” to get set up. Next time, you can tap the keyboard microphone directly.")
+            }, succeeded: true)
         }
     }
 
@@ -700,7 +748,7 @@ private struct VoiceSetupView: View {
                     VoiceDebugLog.info("Host", "standby onStart id=\(id.uuidString.prefix(8)) phase=\(phase)")
                     guard phase == .idle else {
                         VoiceDebugLog.warning("Host", "standby onStart rejected: phase=\(phase)")
-                        VoiceHandoff.publishFailure("请等上一段听写结束后再试。", for: id)
+                        VoiceHandoff.publishFailure(L10n.text("请等上一段听写结束后再试。", "Wait for the previous dictation to finish, then try again."), for: id)
                         VoiceHandoff.clearStart(id)
                         return
                     }
@@ -713,7 +761,9 @@ private struct VoiceSetupView: View {
                 if let launchID, let active = standby.session {
                     armStandbyReturn(launchID: launchID, sessionID: active.id, expires: active.expires)
                 } else {
-                    show(standbyMinutes == 0 ? "单次听写已就绪。现在可以回到原输入框。" : "连续听写已开启。现在可以回到原输入框。",
+                    show(standbyMinutes == 0
+                         ? .init("单次听写已就绪。现在可以回到原输入框。", "Ready for one recording. You can return to the text field.")
+                         : .init("连续听写已开启。现在可以回到原输入框。", "Continuous dictation is on. You can return to the text field."),
                          succeeded: true)
                 }
             } catch {
@@ -721,7 +771,7 @@ private struct VoiceSetupView: View {
                 VoiceHandoff.clearArmedStart()
                 recorder.disableStandby()
                 standby.finish()
-                if !Task.isCancelled { show(error.localizedDescription, succeeded: false) }
+                if !Task.isCancelled { show(.init(error), succeeded: false) }
             }
         }
     }
@@ -735,7 +785,7 @@ private struct VoiceSetupView: View {
             VoiceHandoff.clearArmedStart(sessionID: sessionID)
             VoiceDebugLog.warning("Host", "could not arm first recording: \(error.localizedDescription)")
             handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: false)
-            show("语音待机已开启。返回原输入框后请点麦克风。", succeeded: true)
+            show(.init("语音待机已开启。返回原输入框后请点麦克风。", "Dictation standby is on. Tap the microphone when you return to the text field."), succeeded: true)
             return
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -760,7 +810,7 @@ private struct VoiceSetupView: View {
         } else {
             handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: true)
         }
-        show("语音待机已开启。返回原输入框后将自动开始识别。", succeeded: true)
+        show(.init("语音待机已开启。返回原输入框后将自动开始识别。", "Dictation standby is on. Dictation will start when you return to the text field."), succeeded: true)
     }
 
     private func dismissStandbyReturn() {
@@ -784,7 +834,7 @@ private struct VoiceSetupView: View {
                 try standby.extend(until: next)
             } catch {
                 endStandby()
-                show("无法更新语音待机，请重试。", succeeded: false)
+                show(.init("无法更新语音待机，请重试。", "Couldn’t update dictation standby. Try again."), succeeded: false)
             }
         }
     }
@@ -828,7 +878,7 @@ private struct VoiceSetupView: View {
         guard pending.expires > Date() else {
             pending.remove()
             pendingSpeech = nil
-            show("这段待转写的录音已过期。", succeeded: false)
+            show(.init("这段待转写的录音已过期。", "This recording has expired."), succeeded: false)
             return
         }
         if let id = pending.recording {
@@ -836,7 +886,7 @@ private struct VoiceSetupView: View {
                 try recorder.connectKeyboard(id: id)
                 recorder.markTranscribing()
             } catch {
-                show("暂时无法连接键盘，请稍后重试。", succeeded: false)
+                show(.init("暂时无法连接键盘，请稍后重试。", "Couldn’t connect to the keyboard. Try again later."), succeeded: false)
                 return
             }
         }
@@ -847,13 +897,13 @@ private struct VoiceSetupView: View {
     }
 
     private func startRecording(forKeyboard: Bool = false, requestedID: UUID? = nil) {
-        func reportFailure(_ text: String) {
+        func reportFailure(_ message: StatusMessage) {
             if let requestedID {
-                VoiceHandoff.publishFailure(text, for: requestedID)
+                VoiceHandoff.publishFailure(message.render(), for: requestedID)
                 VoiceHandoff.clearStart(requestedID)
             }
             if standby.session != nil { endStandby() }
-            show(text, succeeded: false)
+            show(message, succeeded: false)
         }
         do {
             guard let stored = try VoiceConfigurationStore.load(),
@@ -862,9 +912,9 @@ private struct VoiceSetupView: View {
             }
             if stored != configuration {
                 if forKeyboard || requestedID != nil {
-                    show("使用已保存的语音配置；设置页有未保存的修改。", succeeded: true)
+                    show(.init("使用已保存的语音配置；设置页有未保存的修改。", "Using the saved dictation configuration. There are unsaved changes in YaH settings."), succeeded: true)
                 } else {
-                    reportFailure("请先保存修改后的语音配置。")
+                    reportFailure(.init("请先保存修改后的语音配置。", "Save your dictation configuration changes first."))
                     return
                 }
             }
@@ -893,7 +943,7 @@ private struct VoiceSetupView: View {
                     recorder.disconnectKeyboard()
                     phase = .idle
                     finishStandbyAfterRecording()
-                    reportFailure(error.localizedDescription)
+                    reportFailure(.init(error))
                 }
             }
             startTask = Task {
@@ -909,7 +959,9 @@ private struct VoiceSetupView: View {
                         refreshStandbyDeadline()
                     }
                     phase = .recording
-                    show(forKeyboard ? "正在录音，切回目标输入框后点键盘上的停止。" : "正在录音…", succeeded: true)
+                    show(forKeyboard
+                         ? .init("正在录音，切回目标输入框后点键盘上的停止。", "Recording. Return to the text field and tap Stop on the keyboard.")
+                         : .init("正在录音…", "Recording…"), succeeded: true)
                 } catch {
                     guard !Task.isCancelled else { return }
                     recorder.didFinish = nil
@@ -918,11 +970,11 @@ private struct VoiceSetupView: View {
                     recorder.disconnectKeyboard()
                     phase = .idle
                     endStandby()
-                    reportFailure(error.localizedDescription)
+                    reportFailure(.init(error))
                 }
             }
         } catch {
-            reportFailure(error.localizedDescription)
+            reportFailure(.init(error))
         }
     }
 
@@ -930,7 +982,7 @@ private struct VoiceSetupView: View {
         let recording = recorder.keyboardSessionID
         var background = UIBackgroundTaskIdentifier.invalid
         if recording != nil {
-            background = UIApplication.shared.beginBackgroundTask(withName: "YaH 转写") {
+            background = UIApplication.shared.beginBackgroundTask(withName: "YaH transcription") {
                 transcriptionTask?.cancel()
                 if background != .invalid { UIApplication.shared.endBackgroundTask(background); background = .invalid }
             }
@@ -966,14 +1018,14 @@ private struct VoiceSetupView: View {
         recorder.didFinish = nil
         recorder.didCancelFromKeyboard = nil
         if let id = recorder.keyboardSessionID {
-            VoiceHandoff.publishFailure("本段录音已取消。", for: id)
+            VoiceHandoff.publishFailure(L10n.text("本段录音已取消。", "This recording was canceled."), for: id)
             VoiceHandoff.clearStart(id)
         }
         recorder.cancel()
         recorder.disconnectKeyboard()
         phase = .idle
         endStandby()
-        show("录音已取消。", succeeded: false)
+        show(.init("录音已取消。", "Recording canceled."), succeeded: false)
     }
 
     @MainActor
@@ -1013,23 +1065,31 @@ private struct VoiceSetupView: View {
             if recording != nil || deliverRecognizedSpeech {
                 do {
                     try VoiceHandoff.publish(transcript, recordingID: recording)
-                    show("转写完成，已送到键盘。", succeeded: true)
+                    show(.init("转写完成，已送到键盘。", "Transcription complete and sent to the keyboard."), succeeded: true)
                 } catch {
-                    show("转写已保留。键盘共享不可用，请复制文本。", succeeded: false)
+                    show(.init("转写已保留。键盘共享不可用，请复制文本。", "The transcript was saved. Keyboard sharing is unavailable. Copy the text to use it."), succeeded: false)
                 }
             } else {
-                show("转写完成。", succeeded: true)
+                show(.init("转写完成。", "Transcription complete."), succeeded: true)
             }
         } catch {
             if let pending = pendingSpeech, pending.file == audioURL, pending.expires > Date() {
                 keepForRetry = true
-                let hint = Task.isCancelled ? "系统已暂停转写。" : "本次服务未完成转写（\(VoiceTranscriptionError.reason(for: error))）。"
-                let message = hint + "五分钟内可重试同一段录音。"
-                if let recording { VoiceHandoff.publishFailure(message, for: recording) }
+                let wasPaused = Task.isCancelled
+                let message = StatusMessage {
+                    if wasPaused {
+                        return L10n.text("系统已暂停转写。五分钟内可重试同一段录音。",
+                                         "The system paused transcription. You can retry this recording within five minutes.")
+                    }
+                    let reason = VoiceTranscriptionError.reason(for: error)
+                    return L10n.text("本次服务未完成转写（\(reason)）。五分钟内可重试同一段录音。",
+                                     "Transcription did not finish (\(reason)). You can retry this recording within five minutes.")
+                }
+                if let recording { VoiceHandoff.publishFailure(message.render(), for: recording) }
                 show(message, succeeded: false)
             } else {
                 if let recording { VoiceHandoff.publishFailure(error.localizedDescription, for: recording) }
-                show(error.localizedDescription, succeeded: false)
+                show(.init(error), succeeded: false)
             }
         }
     }
@@ -1040,7 +1100,7 @@ private struct VoiceSetupView: View {
                 configuration = stored
             }
         } catch {
-            show(error.localizedDescription, succeeded: false)
+            show(.init(error), succeeded: false)
         }
     }
 
@@ -1051,15 +1111,15 @@ private struct VoiceSetupView: View {
         configuration.model = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
         configuration.language = configuration.language.trimmingCharacters(in: .whitespacesAndNewlines)
         guard configuration.hasValidEndpoint else {
-            failSave("请输入有效的 HTTPS 接口地址。")
+            failSave(.init("请输入有效的 HTTPS 接口地址。", "Enter a valid HTTPS endpoint."))
             return
         }
         guard !configuration.apiKey.isEmpty else {
-            failSave("请输入 ElevenLabs API Key。")
+            failSave(.init("请输入 ElevenLabs API Key。", "Enter an ElevenLabs API key."))
             return
         }
         guard !configuration.model.isEmpty else {
-            failSave("请输入转写模型。")
+            failSave(.init("请输入转写模型。", "Enter a transcription model."))
             return
         }
         validationError = nil
@@ -1069,7 +1129,7 @@ private struct VoiceSetupView: View {
             try VoiceConfigurationStore.save(configuration)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             withAnimation(.spring()) { saveState = .saved }
-            presentToast("配置已保存。", succeeded: true)
+            presentToast(.init("配置已保存。", "Configuration saved."), succeeded: true)
             saveResetTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 1_600_000_000)
                 guard !Task.isCancelled else { return }
@@ -1077,15 +1137,15 @@ private struct VoiceSetupView: View {
             }
         } catch {
             withAnimation(.easeInOut(duration: 0.15)) { saveState = .idle }
-            failSave(error.localizedDescription)
+            failSave(.init(error))
         }
     }
 
-    private func failSave(_ text: String) {
+    private func failSave(_ message: StatusMessage) {
         UINotificationFeedbackGenerator().notificationOccurred(.error)
         validationSnapshot = configuration
-        validationError = text
-        presentToast(text, succeeded: false)
+        validationError = message
+        presentToast(message, succeeded: false)
     }
 
     private func clearConfiguration() {
@@ -1094,18 +1154,18 @@ private struct VoiceSetupView: View {
             configuration = .defaults
             validationError = nil
             UINotificationFeedbackGenerator().notificationOccurred(.warning)
-            presentToast("语音配置已清除。", succeeded: true)
+            presentToast(.init("语音配置已清除。", "Dictation configuration cleared."), succeeded: true)
         } catch {
-            failSave(error.localizedDescription)
+            failSave(.init(error))
         }
     }
 
-    private func presentToast(_ text: String, succeeded: Bool) {
+    private func presentToast(_ message: StatusMessage, succeeded: Bool) {
         toastTask?.cancel()
         withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85)) {
-            toast = SaveToast(text: text, succeeded: succeeded)
+            toast = SaveToast(message: message, succeeded: succeeded)
         }
-        UIAccessibility.post(notification: .announcement, argument: text)
+        UIAccessibility.post(notification: .announcement, argument: message.render())
         toastTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
@@ -1118,8 +1178,8 @@ private struct VoiceSetupView: View {
         withAnimation(.easeInOut(duration: 0.25)) { toast = nil }
     }
 
-    private func show(_ text: String, succeeded: Bool) {
-        message = text
+    private func show(_ message: StatusMessage, succeeded: Bool) {
+        self.message = message
         saveSucceeded = succeeded
     }
 }
@@ -1193,13 +1253,14 @@ private final class StandbyControl: ObservableObject {
 }
 
 private struct StandbyHandoffOverlay: View {
+    @Environment(\.locale) private var locale
     let state: State
     let standbyMinutes: Int
     let onStayInApp: () -> Void
     let onEndStandby: () -> Void
-    @State private var nudge = false
-    @State private var pulse = false
-    @State private var swipeOffset: CGFloat = -28
+    @SwiftUI.State private var nudge = false
+    @SwiftUI.State private var pulse = false
+    @SwiftUI.State private var swipeOffset: CGFloat = -28
 
     enum State: Equatable {
         case arming(UUID)
@@ -1219,7 +1280,7 @@ private struct StandbyHandoffOverlay: View {
                             .font(.title3.weight(.bold))
                             .foregroundStyle(YahTheme.accent)
                             .offset(x: nudge ? -3 : 2, y: nudge ? -3 : 2)
-                        Text("点左上角返回，或从底部切回原输入框")
+                        Text(L10n.text("点左上角返回，或从底部切回原输入框", "Tap the return link at the top left, or swipe along the bottom to go back"))
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Spacer()
@@ -1236,31 +1297,37 @@ private struct StandbyHandoffOverlay: View {
                     VStack(spacing: 16) {
                         ProgressView()
                             .controlSize(.large)
-                        Text("正在开启语音待机…")
+                        Text(L10n.text("正在开启语音待机…", "Starting dictation standby…"))
                             .font(.title3.weight(.semibold))
                     }
                 case .returning:
                     VStack(spacing: 16) {
                         micBadge
-                        Text("麦克风已就绪")
+                        Text(L10n.text("麦克风已就绪", "Microphone ready"))
                             .font(.title2.weight(.bold))
                             .accessibilityIdentifier("standby-ready-title")
                         HStack(spacing: 8) {
                             ProgressView()
                                 .controlSize(.small)
-                            Text("正在返回原应用…")
+                            Text(L10n.text("正在返回原应用…", "Returning to the previous app…"))
                                 .font(.body)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 case .ready(_, let expires, let autoStarts):
+                    let duration = standbyMinutes.formatted(.number.locale(locale))
                     VStack(spacing: 16) {
                         micBadge
-                        Text(standbyMinutes == 0 ? "单次语音已准备" : "\(standbyMinutes) 分钟语音待机已开启")
+                        Text(standbyMinutes == 0
+                             ? L10n.text("单次语音已准备", "Ready for one recording")
+                             : L10n.text("\(duration) 分钟语音待机已开启", "Dictation standby is on for \(duration) minutes"))
                             .font(.title2.weight(.bold))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
                             .accessibilityIdentifier("standby-ready-title")
-                        Text(autoStarts ? "回到原输入框后自动开始录音。若未开始，请点麦克风。"
-                                        : "回到原输入框后，请点麦克风开始录音。")
+                        Text(autoStarts
+                             ? L10n.text("回到原输入框后自动开始录音。若未开始，请点麦克风。", "Recording starts when you return to the text field. If it doesn’t start, tap the microphone.")
+                             : L10n.text("回到原输入框后，请点麦克风开始录音。", "Return to the text field and tap the microphone to start recording."))
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -1268,10 +1335,10 @@ private struct StandbyHandoffOverlay: View {
                         HStack(spacing: 6) {
                             Image(systemName: "timer")
                                 .foregroundStyle(YahTheme.accent)
-                            Text("待机剩余")
+                            Text(L10n.text("待机剩余", "Time left"))
                             Text(timerInterval: min(Date(), expires)...expires, countsDown: true)
                                 .monospacedDigit()
-                            if standbyMinutes > 0 { Text("· 期间点键盘麦克风免跳转") }
+                            if standbyMinutes > 0 { Text(L10n.text("· 期间点键盘麦克风免跳转", "· Dictate from the keyboard")) }
                         }
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.secondary)
@@ -1287,9 +1354,9 @@ private struct StandbyHandoffOverlay: View {
                 Spacer()
 
                 HStack(spacing: 16) {
-                    Button("留在 YaH 设置", action: onStayInApp)
+                    Button(L10n.text("留在 YaH 设置", "Stay in YaH"), action: onStayInApp)
                         .buttonStyle(.bordered)
-                    Button("结束待机", role: .destructive, action: onEndStandby)
+                    Button(L10n.text("结束待机", "End standby"), role: .destructive, action: onEndStandby)
                         .buttonStyle(.bordered)
                 }
                 .padding(.bottom, 28)
@@ -1327,8 +1394,8 @@ private struct StandbyHandoffOverlay: View {
     private var swipeReturnGuideCard: some View {
         VStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                Label("底部指示条向右滑，快速切回上一个应用", systemImage: "hand.draw")
-                Label("若来自桌面搜索（Spotlight），上滑回桌面再点搜索", systemImage: "magnifyingglass")
+                Label(L10n.text("底部指示条向右滑，快速切回上一个应用", "Swipe right along the bottom edge to switch back to the previous app."), systemImage: "hand.draw")
+                Label(L10n.text("若来自桌面搜索（Spotlight），上滑回桌面再点搜索", "If you came from Spotlight, swipe up to the Home Screen, then tap Search."), systemImage: "magnifyingglass")
             }
             .font(.footnote)
             .foregroundStyle(.secondary)
@@ -1391,6 +1458,7 @@ struct YahVoiceShortcuts: AppShortcutsProvider {
 }
 
 private struct VoiceHistoryView: View {
+    @Environment(\.locale) private var locale
     @State private var entries: [VoiceHistoryEntry] = []
     @State private var retentionDays = VoiceHistoryRetention.defaultDays
     @State private var pendingRetention: Int?
@@ -1406,29 +1474,31 @@ private struct VoiceHistoryView: View {
     var body: some View {
         List {
             Section {
-                Picker("保留时间", selection: Binding(
+                Picker(L10n.text("保留时间", "Keep transcripts"), selection: Binding(
                     get: { retentionDays },
                     set: { changeRetention($0) }
                 )) {
                     ForEach(VoiceHistoryRetention.values, id: \.self) { days in
-                        Text(VoiceHistoryRetention.displayName(days)).tag(days)
+                        Text(VoiceHistoryRetention.displayName(days, locale: locale)).tag(days)
                     }
                 }
                 .pickerStyle(.menu)
             } footer: {
-                Text("超过保留时间的记录会自动删除。选择「不保存」将清除全部历史并停止记录。")
+                Text(L10n.text("超过保留时间的记录会自动删除。选择「不保存」将清除全部历史并停止记录。", "Older transcripts are deleted automatically. “Don’t save” clears all existing transcripts and turns off history."))
             }
-            .confirmationDialog("将删除超出保留时间的转写记录", isPresented: $showingRetentionConfirmation, titleVisibility: .visible) {
-                Button("删除并更改", role: .destructive) {
+            .confirmationDialog(L10n.text("将删除超出保留时间的转写记录", "Delete transcripts older than the new retention period?"), isPresented: $showingRetentionConfirmation, titleVisibility: .visible) {
+                Button(L10n.text("删除并更改", "Delete and change"), role: .destructive) {
                     if let pendingRetention { applyRetention(pendingRetention) }
                     pendingRetention = nil
                 }
-                Button("取消", role: .cancel) { pendingRetention = nil }
+                Button(L10n.text("取消", "Cancel"), role: .cancel) { pendingRetention = nil }
             }
 
             if entries.isEmpty {
                 Section {
-                    Text(retentionDays == 0 ? "当前设置为不保存转写历史。" : "暂无转写记录。完成一次语音转写后会显示在这里。")
+                    Text(retentionDays == 0
+                         ? L10n.text("当前设置为不保存转写历史。", "Transcript history is turned off.")
+                         : L10n.text("暂无转写记录。完成一次语音转写后会显示在这里。", "No transcripts yet. New transcripts will appear here."))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
@@ -1440,7 +1510,7 @@ private struct VoiceHistoryView: View {
                                 Text(entry.text)
                                     .lineLimit(4)
                                     .textSelection(.enabled)
-                                Text(entry.created.formatted(date: .omitted, time: .shortened))
+                                Text(entry.created.formatted(.dateTime.hour().minute().locale(locale)))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                     .monospacedDigit()
@@ -1448,30 +1518,30 @@ private struct VoiceHistoryView: View {
                             .contentShape(Rectangle())
                             .onTapGesture { copy(entry.text) }
                             .contextMenu {
-                                Button("复制") { copy(entry.text) }
-                                Button("删除", role: .destructive) { delete(entry) }
+                                Button(L10n.text("复制", "Copy")) { copy(entry.text) }
+                                Button(L10n.text("删除", "Delete"), role: .destructive) { delete(entry) }
                             }
                             .swipeActions {
-                                Button("删除", role: .destructive) { delete(entry) }
+                                Button(L10n.text("删除", "Delete"), role: .destructive) { delete(entry) }
                             }
                         }
                     }
                 }
             }
         }
-        .navigationTitle("转写历史")
+        .navigationTitle(L10n.text("转写历史", "Transcript history"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if copied { Text("已复制").font(.caption) }
-                Button("清空", role: .destructive) { showingClearConfirmation = true }
+                if copied { Text(L10n.text("已复制", "Copied")).font(.caption) }
+                Button(L10n.text("清空", "Clear"), role: .destructive) { showingClearConfirmation = true }
                     .disabled(entries.isEmpty)
-                    .confirmationDialog("清空全部转写记录？", isPresented: $showingClearConfirmation, titleVisibility: .visible) {
-                        Button("清空", role: .destructive) {
+                    .confirmationDialog(L10n.text("清空全部转写记录？", "Clear all transcripts?"), isPresented: $showingClearConfirmation, titleVisibility: .visible) {
+                        Button(L10n.text("清空", "Clear"), role: .destructive) {
                             VoiceHistoryStore.shared.clear()
                             reload()
                         }
-                        Button("取消", role: .cancel) {}
+                        Button(L10n.text("取消", "Cancel"), role: .cancel) {}
                     }
             }
         }
@@ -1479,9 +1549,9 @@ private struct VoiceHistoryView: View {
     }
 
     private func dayTitle(_ day: Date) -> String {
-        if Calendar.current.isDateInToday(day) { return "今天" }
-        if Calendar.current.isDateInYesterday(day) { return "昨天" }
-        return day.formatted(.dateTime.month().day().weekday())
+        if Calendar.current.isDateInToday(day) { return L10n.text("今天", "Today") }
+        if Calendar.current.isDateInYesterday(day) { return L10n.text("昨天", "Yesterday") }
+        return day.formatted(.dateTime.month().day().weekday().locale(locale))
     }
 
     private func changeRetention(_ days: Int) {
@@ -1530,10 +1600,10 @@ private struct VoiceDebugLogView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("采集级别")
+                Text(L10n.text("采集级别", "Log level"))
                     .font(.subheadline)
                 Spacer()
-                Picker("采集级别", selection: $level) {
+                Picker(L10n.text("采集级别", "Log level"), selection: $level) {
                     ForEach(VoiceDebugLog.Level.allCases) { item in
                         Text(item.displayName).tag(item)
                     }
@@ -1548,18 +1618,18 @@ private struct VoiceDebugLogView: View {
             .background(Color(.secondarySystemGroupedBackground))
             Divider()
             ScrollView {
-                Text(logText.isEmpty ? "暂无日志。排查问题时可将采集级别临时切到 Debug，复现后点右上角刷新。" : logText)
+                Text(logText.isEmpty ? L10n.text("暂无日志。排查问题时可将采集级别临时切到 Debug，复现后点右上角刷新。", "No logs yet. To troubleshoot, switch to Debug, reproduce the issue, then tap Refresh.") : logText)
                     .font(.system(.caption2, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
             }
         }
-        .navigationTitle("语音调试日志")
+        .navigationTitle(L10n.text("语音调试日志", "Dictation debug log"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button(copied ? "已复制" : "复制") {
+                Button(copied ? L10n.text("已复制", "Copied") : L10n.text("复制", "Copy")) {
                     UIPasteboard.general.string = logText
                     copied = true
                     Task {
@@ -1568,8 +1638,8 @@ private struct VoiceDebugLogView: View {
                     }
                 }
                 .disabled(logText.isEmpty)
-                Button("刷新") { reload() }
-                Button("清空", role: .destructive) {
+                Button(L10n.text("刷新", "Refresh")) { reload() }
+                Button(L10n.text("清空", "Clear"), role: .destructive) {
                     VoiceDebugLog.clear()
                     reload()
                 }

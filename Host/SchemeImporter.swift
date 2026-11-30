@@ -7,9 +7,11 @@ private enum SchemeImportError: LocalizedError {
     case missing, invalid(String), unavailable
     var errorDescription: String? {
         switch self {
-        case .missing: return "文件夹顶层需要至少一个 .schema.yaml 方案文件。"
-        case .invalid(let id): return "无法部署方案「" + id + "」。请检查方案文件、词典和依赖是否齐全。"
-        case .unavailable: return "无法读取 YaH 内置的 Rime 数据。"
+        case .missing: return L10n.text("文件夹顶层需要至少一个 .schema.yaml 方案文件。", "The folder must contain at least one .schema.yaml file at its top level.")
+        case .invalid(let id):
+            return L10n.text("无法部署方案「\(id)」。请检查方案文件、词典和依赖是否齐全。",
+                             "Could not deploy the scheme “\(id)”. Check that its scheme file, dictionaries, and dependencies are present.")
+        case .unavailable: return L10n.text("无法读取 YaH 内置的 Rime 数据。", "YaH could not read its built-in Rime data.")
         }
     }
 }
@@ -128,24 +130,29 @@ struct CommunitySchemeSettings: View {
 
     var body: some View {
         Form {
-            Section { NavigationLink("个人词库") { PersonalLexiconSettings() } }
-            Section("已导入") {
+            Section { NavigationLink(L10n.text("个人词库", "Personal Dictionary")) { PersonalLexiconSettings() } }
+            Section(L10n.text("已导入", "Imported")) {
                 if let installed {
                     ForEach(installed.schemes, id: \.id) { scheme in
                         LabeledContent(scheme.name, value: scheme.id)
                     }
-                } else { Text("尚未导入社区方案") }
+                } else { Text(L10n.text("尚未导入社区方案", "No community schemes imported yet")) }
             }
             Section {
-                Button(working ? "正在部署…" : "导入 Rime 方案文件夹") { picking = true }
+                Button(working
+                       ? L10n.text("正在部署…", "Deploying…")
+                       : L10n.text("导入 Rime 方案文件夹", "Import Rime Scheme Folder")) { picking = true }
                     .disabled(working)
                 if working { ProgressView() }
                 if !message.isEmpty { Text(message) }
             } footer: {
-                Text("选择包含 .schema.yaml 和所需词典的文件夹。YaH 在本机编译，成功后替换上次导入的一组方案。回到键盘，点候选栏左侧的方案名即可切换。")
+                Text(L10n.text(
+                    "选择包含 .schema.yaml 和所需词典的文件夹。YaH 在本机编译，成功后替换上次导入的一组方案。回到键盘，点候选栏左侧的方案名即可切换。",
+                    "Choose a folder containing .schema.yaml files and the required dictionaries. YaH compiles the schemes on this device and replaces the previously imported set when it succeeds. To switch schemes, tap the scheme name on the left of the keyboard’s candidate bar."
+                ))
             }
         }
-        .navigationTitle("社区方案")
+        .navigationTitle(L10n.text("社区方案", "Community Schemes"))
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             switch result {
             case .failure(let error):
@@ -157,7 +164,7 @@ struct CommunitySchemeSettings: View {
                     defer { working = false }
                     do {
                         installed = try await SchemeImporter.shared.install(from: url)
-                        message = "部署完成。"
+                        message = L10n.text("部署完成。", "Deployment complete.")
                     } catch { message = error.localizedDescription }
                 }
             }
@@ -169,7 +176,10 @@ private actor PersonalLexiconStore {
     private enum EditError: LocalizedError {
         case duplicate
 
-        var errorDescription: String? { "已有相同词条和编码，请使用其他词条或编码。" }
+        var errorDescription: String? {
+            L10n.text("已有相同词条和编码，请使用其他词条或编码。",
+                      "This phrase and code already exist. Choose a different phrase or code.")
+        }
     }
 
     static let shared = PersonalLexiconStore()
@@ -230,47 +240,55 @@ private struct PersonalLexiconSettings: View {
         let matches = entries.lazy.filter { search.isEmpty || $0.phrase.localizedCaseInsensitiveContains(search) || $0.code.localizedCaseInsensitiveContains(search) }
         Form {
             Section {
-                Button("添加词条") { open(nil) }
-                Button("导入文本词库") { picking = true }
-                Button("导出文本词库") { exporting = true }.disabled(entries.isEmpty)
+                Button(L10n.text("添加词条", "Add Entry")) { open(nil) }
+                Button(L10n.text("导入文本词库", "Import Dictionary Text File")) { picking = true }
+                Button(L10n.text("导出文本词库", "Export Dictionary Text File")) { exporting = true }.disabled(entries.isEmpty)
                 if busy { ProgressView() }
                 if !message.isEmpty { Text(message) }
             } footer: {
-                Text("支持 UTF-8 的 Rime 自定义短语和独立 .dict.yaml 词典。每行依次为词条、字母编码、可选整数权重，用制表符分隔。同一词条与编码重复导入时更新权重。")
+                Text(L10n.text(
+                    "支持 UTF-8 的 Rime 自定义短语和独立 .dict.yaml 词典。每行依次为词条、字母编码、可选整数权重，用制表符分隔。同一词条与编码重复导入时更新权重。",
+                    "YaH accepts UTF-8 Rime custom phrases and standalone .dict.yaml dictionaries. Use tabs to separate the phrase, letter code, and optional integer weight on each line. Importing the same phrase and code again updates its weight."
+                ))
             }
             Section {
                 ForEach(Array(matches.prefix(100))) { item in
                     Button { open(item) } label: {
                         VStack(alignment: .leading) {
                             Text(item.phrase).foregroundStyle(.primary)
-                            Text("\(item.code) · 权重 \(item.weight)").font(.caption).foregroundStyle(.secondary)
+                            Text(L10n.text("\(item.code) · 权重 \(item.weight)", "\(item.code) · Weight \(item.weight)")).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .swipeActions {
-                        Button("删除", role: .destructive) { run { try await PersonalLexiconStore.shared.change(removing: item) } }
+                        Button(L10n.text("删除", "Delete"), role: .destructive) { run { try await PersonalLexiconStore.shared.change(removing: item) } }
                     }
                 }
-                if matches.dropFirst(100).first != nil { Text("请搜索以查看其他词条。").foregroundStyle(.secondary) }
-            } header: { Text("个人词库（\(entries.count)）") }
-              footer: { Text("内置全拼、小鹤双拼和自然码双拼按输入的实际编码匹配，九宫格自动映射相同字母的数字键。切回 YaH 键盘后生效。") }
+                if matches.dropFirst(100).first != nil { Text(L10n.text("请搜索以查看其他词条。", "Search to find more entries.")).foregroundStyle(.secondary) }
+            } header: { Text(L10n.text("个人词库（\(entries.count)）", "Personal Dictionary (\(entries.count))")) }
+              footer: {
+                Text(L10n.text(
+                    "内置全拼、小鹤双拼和自然码双拼按输入的实际编码匹配，九宫格自动映射相同字母的数字键。切回 YaH 键盘后生效。",
+                    "The built-in Pinyin, Xiaohe Double Pinyin, and Ziranma Double Pinyin schemes match the letter codes you type. The 9-key layout maps those letters to their number keys. Switch back to the YaH keyboard to use your changes."
+                ))
+              }
         }
         .disabled(busy)
-        .navigationTitle("个人词库")
-        .searchable(text: $search, prompt: "搜索词条或编码")
+        .navigationTitle(L10n.text("个人词库", "Personal Dictionary"))
+        .searchable(text: $search, prompt: Text(L10n.text("搜索词条或编码", "Search phrases or codes")))
         .task { do { entries = try await PersonalLexiconStore.shared.load() } catch { message = error.localizedDescription } }
         .sheet(isPresented: $editor) {
             NavigationStack {
                 Form {
-                    TextField("词条", text: $phrase)
-                    TextField("字母编码", text: $code).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField("权重", text: $weight).keyboardType(.numbersAndPunctuation)
+                    TextField(L10n.text("词条", "Phrase"), text: $phrase)
+                    TextField(L10n.text("字母编码", "Letter Code"), text: $code).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    TextField(L10n.text("权重", "Weight"), text: $weight).keyboardType(.numbersAndPunctuation)
                     if !message.isEmpty { Text(message) }
                 }
-                .navigationTitle(editing == nil ? "添加词条" : "编辑词条")
+                .navigationTitle(editing == nil ? L10n.text("添加词条", "Add Entry") : L10n.text("编辑词条", "Edit Entry"))
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { editor = false } }
+                    ToolbarItem(placement: .cancellationAction) { Button(L10n.text("取消", "Cancel")) { editor = false } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") { saveEntry() }.disabled(busy || phrase.isEmpty || code.isEmpty)
+                        Button(L10n.text("保存", "Save")) { saveEntry() }.disabled(busy || phrase.isEmpty || code.isEmpty)
                     }
                 }
             }

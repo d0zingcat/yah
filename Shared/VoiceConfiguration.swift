@@ -67,12 +67,12 @@ enum VoiceConfigurationError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .keychainNotConfigured:
-            "共享 Keychain 未配置，请使用有效的开发团队重新签名应用。"
+            L10n.text("共享 Keychain 未配置，请使用有效的开发团队重新签名应用。", "The shared keychain is unavailable. Sign the app with a valid development team.")
         case .keychainFailure(let status):
             SecCopyErrorMessageString(status, nil).map { String($0) } ??
-                "语音服务配置读取失败（\(status)）。"
+                L10n.text("语音服务配置读取失败（\(status)）。", "Could not read voice service settings (\(status)).")
         case .invalidStoredData:
-            "语音服务配置已损坏，请重新保存。"
+            L10n.text("语音服务配置已损坏，请重新保存。", "The voice service settings are corrupt. Save them again.")
         }
     }
 }

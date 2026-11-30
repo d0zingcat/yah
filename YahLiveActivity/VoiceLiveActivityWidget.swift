@@ -39,7 +39,7 @@ struct VoiceLiveActivityWidget: Widget {
     private var microphone: some View {
         Image(systemName: "mic.circle.fill")
             .foregroundStyle(.blue)
-            .accessibilityLabel("YaH 语音")
+            .accessibilityLabel(L10n.text("YaH 语音", "YaH Dictation"))
     }
 
     private func minimalActivity(_ state: VoiceStandbyAttributes.ContentState) -> some View {
@@ -50,7 +50,7 @@ struct VoiceLiveActivityWidget: Widget {
                 .foregroundStyle(.white)
         }
         .frame(width: 22, height: 22)
-        .accessibilityLabel("YaH 语音")
+        .accessibilityLabel(L10n.text("YaH 语音", "YaH Dictation"))
     }
 
     @ViewBuilder
@@ -60,6 +60,7 @@ struct VoiceLiveActivityWidget: Widget {
             if let started = state.started {
                 Text(started, style: .timer)
                     .font(.caption2.monospacedDigit())
+                    .environment(\.locale, L10n.locale)
                     .foregroundStyle(.blue)
             } else {
                 Image(systemName: "waveform")
@@ -71,7 +72,7 @@ struct VoiceLiveActivityWidget: Widget {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         case .standby:
-            Text("就绪")
+            Text(L10n.text("就绪", "Ready"))
                 .font(.caption2)
                 .foregroundStyle(.secondary)
         }
@@ -82,9 +83,11 @@ struct VoiceLiveActivityWidget: Widget {
         VStack(alignment: .leading, spacing: 3) {
             Text(state.phase.title)
                 .font(.headline)
+                .lineLimit(2)
             if state.phase == .listening, let started = state.started {
                 Text(started, style: .timer)
                     .font(.caption.monospacedDigit())
+                    .environment(\.locale, L10n.locale)
                     .foregroundStyle(.secondary)
             }
         }
@@ -96,14 +99,17 @@ struct VoiceLiveActivityWidget: Widget {
             HStack {
                 if context.state.phase == .listening, let recording = context.state.recordingID {
                     Button(intent: StopVoiceDictationIntent(recordingID: recording)) {
-                        Label("停止录音", systemImage: "stop.circle")
+                        Label(L10n.text("停止录音", "Stop"), systemImage: "stop.circle")
                     }
+                    .accessibilityLabel(L10n.text("停止录音", "Stop Recording"))
                 }
                 Button(intent: EndVoiceStandbyIntent(sessionID: context.attributes.sessionID)) {
-                    Label("结束待机", systemImage: "power")
+                    Label(L10n.text("结束待机", "End Standby"), systemImage: "power")
                 }
             }
             .buttonStyle(.bordered)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
         }
     }
 }
@@ -111,9 +117,9 @@ struct VoiceLiveActivityWidget: Widget {
 private extension VoiceStandbyAttributes.ContentState.Phase {
     var title: String {
         switch self {
-        case .standby: "语音待机"
-        case .listening: "正在录音"
-        case .transcribing: "正在转写"
+        case .standby: L10n.text("语音待机", "Dictation Standby")
+        case .listening: L10n.text("正在录音", "Recording")
+        case .transcribing: L10n.text("正在转写", "Transcribing")
         }
     }
 }

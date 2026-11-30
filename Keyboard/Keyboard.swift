@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 private struct KeyboardVoiceLink: View {
+    let title: String
     let onRequest: () -> URL?
     let onRejected: () -> Void
     @Environment(\.openURL) private var openURL
@@ -13,7 +14,7 @@ private struct KeyboardVoiceLink: View {
                 if !accepted { onRejected() }
             }
         } label: {
-            Label("语音输入", systemImage: "mic.fill")
+            Label(title, systemImage: "mic.fill")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 10)
@@ -23,7 +24,7 @@ private struct KeyboardVoiceLink: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel("语音输入")
+        .accessibilityLabel(title)
         .accessibilityIdentifier("keyboard-direct-voice")
     }
 }
@@ -63,7 +64,7 @@ final class KeyboardController: UIInputViewController {
     private var retryingVoice: (recording: UUID, document: UUID?, until: Date)?
     private var stoppingVoice: (recording: UUID, until: Date)?
     private var endingStandby: (id: UUID, document: UUID?, until: Date)?
-    private var voiceMessage: (text: String, document: UUID?, until: Date)?
+    private var voiceMessage: (text: () -> String, document: UUID?, until: Date)?
     private var singleSource: (document: UUID, since: Date)?
     private var standbyLaunch: (id: UUID, expires: Date)?
     private var autoStartedVoice: (recording: UUID, startedAt: Date)?
@@ -82,10 +83,30 @@ final class KeyboardController: UIInputViewController {
         didSet { updateVoiceVisibility() }
     }
     private var voiceLaunchCheck: Task<Void, Never>?
-    private lazy var voiceLink = UIHostingController(rootView: KeyboardVoiceLink(
-        onRequest: { [weak self] in self?.requestVoiceURL() },
-        onRejected: { [weak self] in self?.showLaunchFallback() }
-    ))
+    private lazy var voiceLink = UIHostingController(rootView: makeVoiceLink())
+    private var displayLocale: Locale?
+
+    private func makeVoiceLink() -> KeyboardVoiceLink {
+        KeyboardVoiceLink(title: L10n.text("语音输入", "Dictation"),
+                          onRequest: { [weak self] in self?.requestVoiceURL() },
+                          onRejected: { [weak self] in self?.showLaunchFallback() })
+    }
+
+    @discardableResult
+    private func refreshDisplayLanguage() -> Bool {
+        let locale = L10n.locale
+        guard displayLocale != locale else { return false }
+        displayLocale = locale
+        voiceLink.rootView = makeVoiceLink()
+        let insertTitle = L10n.text("插入转写", "Insert Transcript")
+        insertVoice.setTitle(insertTitle, for: .normal)
+        insertVoice.accessibilityLabel = insertTitle
+        voiceRetry.configuration?.title = L10n.text("重试", "Retry")
+        voiceRetry.accessibilityLabel = L10n.text("重试同一段录音", "Retry This Recording")
+        voicePanel.refreshDisplayLanguage()
+        candidatePanel.refreshDisplayLanguage()
+        return true
+    }
 
     private var isKeyboardVisible = false
     private var visibleSince: Date?
@@ -103,13 +124,13 @@ final class KeyboardController: UIInputViewController {
             let recording: UUID
             if let pending = VoiceHandoff.pendingStart(in: standby) {
                 guard VoiceDelivery.origin(for: pending) == source else {
-                    reportVoice("已有录音启动请求，请稍候。", in: source)
+                    reportVoice(L10n.text("已有录音启动请求，请稍候。", "A recording has already been requested. Please wait."), in: source)
                     return false
                 }
                 recording = pending
             } else { recording = try VoiceHandoff.requestStart(in: standby) }
             guard VoiceDelivery.bind(recording, to: source) == source else {
-                reportVoice("另一输入框正在请求录音。", in: source)
+                reportVoice(L10n.text("另一输入框正在请求录音。", "Another text field is requesting a recording."), in: source)
                 return false
             }
             voiceLaunchCheck?.cancel()
@@ -119,30 +140,30 @@ final class KeyboardController: UIInputViewController {
             if refreshUI { updateVoiceHandoff() }
             return true
         } catch {
-            reportVoice("未能请求录音，请再点麦克风。", in: source)
+            reportVoice(L10n.text("未能请求录音，请再点麦克风。", "Couldn’t request recording. Tap the microphone again."), in: source)
             return false
         }
     }
 
-    private func reportVoice(_ message: String, in document: UUID?) {
+    private func reportVoice(_ message: @autoclosure @escaping () -> String, in document: UUID?) {
         voiceMessage = (message, document, Date().addingTimeInterval(16))
         if document == nil || document == currentDocumentID {
-            UIAccessibility.post(notification: .announcement, argument: message)
+            UIAccessibility.post(notification: .announcement, argument: message())
         }
         updateVoiceHandoff()
     }
 
     private func requestVoiceURL(retrying: Bool = false) -> URL? {
         guard hasFullAccess else {
-            reportVoice("请在系统设置中为 YaH 键盘开启「允许完全访问」。", in: currentDocumentID)
+            reportVoice(L10n.text("请在系统设置中为 YaH 键盘开启「允许完全访问」。", "Turn on Allow Full Access for the YaH keyboard in Settings."), in: currentDocumentID)
             return nil
         }
         guard let document = currentDocumentID, viewIfLoaded?.window != nil else {
-            reportVoice("请先点按输入框，再开始语音输入。", in: nil)
+            reportVoice(L10n.text("请先点按输入框，再开始语音输入。", "Tap a text field before starting dictation."), in: nil)
             return nil
         }
         guard textDocumentProxy.isSecureTextEntry != true else {
-            reportVoice("密码输入框不支持语音输入。", in: document)
+            reportVoice(L10n.text("密码输入框不支持语音输入。", "Dictation is unavailable in password fields."), in: document)
             return nil
         }
         let now = Date()
@@ -154,7 +175,7 @@ final class KeyboardController: UIInputViewController {
         let standby = VoiceHandoff.standby()
         if retrying {
             guard let recording = VoiceHandoff.recovery()?.recording else {
-                reportVoice("这段录音已过期，请重新录音。", in: document)
+                reportVoice(L10n.text("这段录音已过期，请重新录音。", "This recording has expired. Please record again."), in: document)
                 return nil
             }
             if let standby {
@@ -163,7 +184,7 @@ final class KeyboardController: UIInputViewController {
                     if waitingForVoice?.recording == recording { waitingForVoice = nil; resultWaitBegan = nil }
                     retryingVoice = (recording, document, now.addingTimeInterval(VoiceHandoff.startRequestLifetime))
                     updateVoiceHandoff()
-                } catch { reportVoice("未能请求本机重试，请再点一次。", in: document) }
+                } catch { reportVoice(L10n.text("未能请求本机重试，请再点一次。", "Couldn’t request an on-device retry. Tap again."), in: document) }
                 return nil
             }
             scheduleVoiceLaunchCheck()
@@ -188,7 +209,7 @@ final class KeyboardController: UIInputViewController {
             try VoiceHandoff.rememberStandbyLaunch(id: launchID)
         } catch {
             VoiceDelivery.clearArmedOrigin(launchID)
-            reportVoice("无法准备语音待机，请重试。", in: document)
+            reportVoice(L10n.text("无法准备语音待机，请重试。", "Couldn’t prepare dictation standby. Try again."), in: document)
             return nil
         }
         standbyLaunch = (launchID, now.addingTimeInterval(30))
@@ -232,7 +253,7 @@ final class KeyboardController: UIInputViewController {
             standbyLaunch = nil
             singleSource = nil
         }
-        reportVoice("无法打开 YaH，请先打开 YaH 开启语音待机。", in: currentDocumentID)
+        reportVoice(L10n.text("无法打开 YaH，请先打开 YaH 开启语音待机。", "Couldn’t open YaH. Open YaH to turn on dictation standby."), in: currentDocumentID)
     }
 
     private func openVoice(retrying: Bool = false) {
@@ -249,7 +270,7 @@ final class KeyboardController: UIInputViewController {
             try VoiceHandoff.requestStandbyEnd(standby)
             endingStandby = (standby.id, currentDocumentID, Date().addingTimeInterval(VoiceHandoff.startRequestLifetime))
             updateVoiceHandoff()
-        } catch { reportVoice("未能结束连续听写，请重试。", in: currentDocumentID) }
+        } catch { reportVoice(L10n.text("未能结束连续听写，请重试。", "Couldn’t end continuous dictation. Try again."), in: currentDocumentID) }
     }
 
     private let settingsButton = UIButton(type: .system)
@@ -294,7 +315,7 @@ final class KeyboardController: UIInputViewController {
     private func updateSettingsToggle() {
         settingsButton.isHidden = !composition.spelling.isEmpty
         let open = !settingsPanel.isHidden
-        settingsButton.accessibilityLabel = open ? "收起设置" : "键盘设置"
+        settingsButton.accessibilityLabel = open ? L10n.text("收起设置", "Close Settings") : L10n.text("键盘设置", "Keyboard Settings")
         let symbol = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
         settingsButton.setImage(UIImage(systemName: open ? "chevron.down" : "square.grid.2x2", withConfiguration: symbol), for: .normal)
         settingsButton.tintColor = open ? YahTheme.accentUIColor : .label
@@ -304,7 +325,7 @@ final class KeyboardController: UIInputViewController {
     private func updateCandidateToggle() {
         expandCandidates.isHidden = composition.spelling.isEmpty
         let closed = candidatePanel.isHidden
-        expandCandidates.accessibilityLabel = closed ? "展开候选" : "收起候选"
+        expandCandidates.accessibilityLabel = closed ? L10n.text("展开候选", "Expand Candidates") : L10n.text("收起候选", "Collapse Candidates")
         let symbol = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
         expandCandidates.setImage(UIImage(systemName: closed ? "chevron.down" : "chevron.up", withConfiguration: symbol), for: .normal)
         expandCandidates.tintColor = .secondaryLabel
@@ -323,10 +344,10 @@ final class KeyboardController: UIInputViewController {
         case full = "rime_ice", nine = "yah_t9", xiaohe = "yah_xiaohe", ziranma = "yah_ziranma"
         var title: String {
             switch self {
-            case .full: return "全拼"
-            case .nine: return "九宫格"
-            case .xiaohe: return "小鹤双拼"
-            case .ziranma: return "自然码双拼"
+            case .full: return L10n.text("全拼", "Full Pinyin")
+            case .nine: return L10n.text("九宫格", "9-Key Pinyin")
+            case .xiaohe: return L10n.text("小鹤双拼", "Xiaohe Double Pinyin")
+            case .ziranma: return L10n.text("自然码双拼", "Ziranma Double Pinyin")
             }
         }
     }
@@ -347,7 +368,7 @@ final class KeyboardController: UIInputViewController {
             switch self {
             case .letters: return "ABC"
             case .numbers: return "123"
-            case .symbols: return "符号"
+            case .symbols: return L10n.text("符号", "Symbols")
             }
         }
     }
@@ -439,8 +460,6 @@ final class KeyboardController: UIInputViewController {
         voiceLink.view.setContentHuggingPriority(.required, for: .horizontal)
         voiceLink.view.setContentCompressionResistancePriority(.required, for: .horizontal)
         voiceLink.sizingOptions = .intrinsicContentSize
-        insertVoice.setTitle("插入转写", for: .normal)
-        insertVoice.accessibilityLabel = "插入转写"
         insertVoice.setContentHuggingPriority(.required, for: .horizontal)
         insertVoice.setContentCompressionResistancePriority(.required, for: .horizontal)
         insertVoice.addAction(UIAction { [weak self] _ in
@@ -497,7 +516,6 @@ final class KeyboardController: UIInputViewController {
         voiceStatus.isHidden = true
         voiceStatus.accessibilityIdentifier = "voice-request-status"
         var retryConfig = UIButton.Configuration.tinted()
-        retryConfig.title = "重试"
         retryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
             var title = attributes
             title.font = .systemFont(ofSize: 13, weight: .semibold)
@@ -506,7 +524,6 @@ final class KeyboardController: UIInputViewController {
         retryConfig.cornerStyle = .small
         retryConfig.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
         voiceRetry.configuration = retryConfig
-        voiceRetry.accessibilityLabel = "重试同一段录音"
         voiceRetry.accessibilityIdentifier = "voice-retry"
         voiceRetry.isHidden = true
         voiceRetry.setContentHuggingPriority(.required, for: .horizontal)
@@ -542,6 +559,7 @@ final class KeyboardController: UIInputViewController {
         rows.distribution = .fillEqually
         stack.addArrangedSubview(rows)
         stack.addArrangedSubview(candidatePanel)
+        refreshDisplayLanguage()
         updateField()
     }
 
@@ -576,7 +594,7 @@ final class KeyboardController: UIInputViewController {
                 waitingForVoice = (session.id, origin)
                 resultWaitBegan = nil
             }
-        } else { reportVoice("未能请求停止录音，请重试。", in: currentDocumentID) }
+        } else { reportVoice(L10n.text("未能请求停止录音，请重试。", "Couldn’t request to stop recording. Try again."), in: currentDocumentID) }
         updateVoiceHandoff()
     }
 
@@ -658,8 +676,10 @@ final class KeyboardController: UIInputViewController {
                 retryingVoice = nil
             } else if retry.until <= now {
                 retryingVoice = nil
-                voiceMessage = (VoiceHandoff.failure(for: retry.recording) ?? "YaH 未确认本机重试，请再点一次。",
-                                retry.document, now.addingTimeInterval(16))
+                let failure = VoiceHandoff.failure(for: retry.recording)
+                voiceMessage = ({
+                    failure ?? L10n.text("YaH 未确认本机重试，请再点一次。", "YaH hasn’t confirmed the on-device retry. Tap again.")
+                }, retry.document, now.addingTimeInterval(16))
             }
         }
         if visibleSession == nil, retryingVoice == nil, startingVoice == nil, waitingForVoice == nil,
@@ -687,21 +707,21 @@ final class KeyboardController: UIInputViewController {
             else if let failure = VoiceHandoff.failure(for: starting.recording) {
                 startingVoice = nil
                 waitingForVoice = nil
-                voiceMessage = (failure, starting.document, now.addingTimeInterval(16))
+                voiceMessage = ({ failure }, starting.document, now.addingTimeInterval(16))
             } else if starting.expires <= now || standby.flatMap({ VoiceHandoff.pendingStart(in: $0) }) != starting.recording {
                 startingVoice = nil
                 waitingForVoice = nil
-                voiceMessage = ("YaH 未确认启动，请再点麦克风重试。", starting.document, now.addingTimeInterval(16))
+                voiceMessage = ({ L10n.text("YaH 未确认启动，请再点麦克风重试。", "YaH hasn’t confirmed recording. Tap the microphone again.") }, starting.document, now.addingTimeInterval(16))
             }
         } else if let waiting = waitingForVoice, pending?.recordingID != waiting.recording {
             if let failure = VoiceHandoff.failure(for: waiting.recording) {
-                voiceMessage = (failure, waiting.document, now.addingTimeInterval(16))
+                voiceMessage = ({ failure }, waiting.document, now.addingTimeInterval(16))
                 waitingForVoice = nil
                 resultWaitBegan = nil
             } else {
                 if resultWaitBegan == nil { resultWaitBegan = now }
                 if let began = resultWaitBegan, now.timeIntervalSince(began) > 45 {
-                    voiceMessage = ("转写尚未送达，可打开 YaH 查看。", waiting.document, now.addingTimeInterval(16))
+                    voiceMessage = ({ L10n.text("转写尚未送达，可打开 YaH 查看。", "The transcript hasn’t arrived. Open YaH to check.") }, waiting.document, now.addingTimeInterval(16))
                     waitingForVoice = nil
                     resultWaitBegan = nil
                 }
@@ -710,10 +730,10 @@ final class KeyboardController: UIInputViewController {
         if let ending = endingStandby {
             if standby?.id != ending.id {
                 endingStandby = nil
-                voiceMessage = ("连续听写已结束。", ending.document, now.addingTimeInterval(3))
+                voiceMessage = ({ L10n.text("连续听写已结束。", "Continuous dictation has ended.") }, ending.document, now.addingTimeInterval(3))
             } else if ending.until <= now {
                 endingStandby = nil
-                voiceMessage = ("YaH 未确认结束，请在方案菜单重试。", ending.document, now.addingTimeInterval(16))
+                voiceMessage = ({ L10n.text("YaH 未确认结束，请在方案菜单重试。", "YaH hasn’t confirmed that dictation ended. Try again in Settings.") }, ending.document, now.addingTimeInterval(16))
             }
         }
         if let stopping = stoppingVoice, stopping.recording != visibleSession?.id || stopping.until <= now {
@@ -727,11 +747,11 @@ final class KeyboardController: UIInputViewController {
         }
 
         var status: String?
-        if let ending = endingStandby, ending.document == document { status = "正在请求结束连续听写…" }
-        else if let retry = retryingVoice, retry.document == document { status = "正在请求本机重试…" }
-        else if let starting = startingVoice, starting.document == document { status = "正在请求 YaH 开始录音…" }
-        else if let message = voiceMessage, message.document == nil || message.document == document { status = message.text }
-        else if visibleSession == nil, resultWaitBegan != nil, waitingForVoice?.document == document { status = "正在等待转写结果…" }
+        if let ending = endingStandby, ending.document == document { status = L10n.text("正在请求结束连续听写…", "Requesting to end continuous dictation…") }
+        else if let retry = retryingVoice, retry.document == document { status = L10n.text("正在请求本机重试…", "Requesting an on-device retry…") }
+        else if let starting = startingVoice, starting.document == document { status = L10n.text("正在请求 YaH 开始录音…", "Requesting recording in YaH…") }
+        else if let message = voiceMessage, message.document == nil || message.document == document { status = message.text() }
+        else if visibleSession == nil, resultWaitBegan != nil, waitingForVoice?.document == document { status = L10n.text("正在等待转写结果…", "Waiting for the transcript…") }
 
         let ownsStarting = startingVoice?.document == document
         let ownsSession = visibleSession.map { VoiceDelivery.origin(for: $0.id) == document } ?? false
@@ -756,17 +776,17 @@ final class KeyboardController: UIInputViewController {
                 let capturing = !s.transcribing && !stopping
                 let snapshot = capturing ? s.currentPreview : nil
                 let levels = snapshot.flatMap { now.timeIntervalSince($0.updated) < 0.6 ? $0.levels : nil }
-                let listeningTitle = ownsSession ? "再次轻触结束" : "轻触结束并输入到此处"
+                let listeningTitle = ownsSession ? L10n.text("再次轻触结束", "Tap again to stop") : L10n.text("轻触结束并输入到此处", "Tap to stop and insert here")
                 voicePanel.renderDirect(
-                    title: capturing ? listeningTitle : "正在识别…",
+                    title: capturing ? listeningTitle : L10n.text("正在识别…", "Transcribing…"),
                     message: ownsSession ? (snapshot?.text ?? "") : "",
                     levels: levels ?? [],
                     mode: capturing ? .listening : .finishing,
-                    actionTitle: capturing ? "完成" : nil
+                    actionTitle: capturing ? L10n.text("完成", "Done") : nil
                 )
             } else if startingVoice != nil {
                 voicePanel.renderDirect(
-                    title: "正在准备麦克风…",
+                    title: L10n.text("正在准备麦克风…", "Preparing the microphone…"),
                     message: "",
                     levels: [],
                     mode: .starting,
@@ -774,7 +794,7 @@ final class KeyboardController: UIInputViewController {
                 )
             } else {
                 voicePanel.renderDirect(
-                    title: "正在识别并上屏…",
+                    title: L10n.text("正在识别并上屏…", "Transcribing and inserting…"),
                     message: "",
                     levels: [],
                     mode: .finishing,
@@ -823,6 +843,7 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if refreshDisplayLanguage() { rebuild() }
         lastDeliveryLookup = nil
         if let token = voiceStateToken { notify_cancel(token); voiceStateToken = nil }
         var stateToken: Int32 = 0
@@ -983,7 +1004,7 @@ final class KeyboardController: UIInputViewController {
     private func navigationKeys() -> UIStackView {
         let keys = UIStackView()
         keys.distribution = .fillEqually
-        for (title, description, offset) in [("←", "光标左移", -1), ("Tab", "制表符", 0), ("→", "光标右移", 1)] {
+        for (title, description, offset) in [("←", L10n.text("光标左移", "Move Cursor Left"), -1), ("Tab", L10n.text("制表符", "Tab"), 0), ("→", L10n.text("光标右移", "Move Cursor Right"), 1)] {
             let cap = button(title, style: .control) { keyboard in
                 keyboard.finishComposition()
                 if offset == 0 { keyboard.commitTypedText("\t") }
@@ -1007,7 +1028,7 @@ final class KeyboardController: UIInputViewController {
                     keyboard.finishComposition()
                     keyboard.commitTypedText(String(value))
                 }
-                cap.accessibilityLabel = (value.isNumber ? "数字 " : "符号 ") + String(value)
+                cap.accessibilityLabel = (value.isNumber ? L10n.text("数字 ", "Number ") : L10n.text("符号 ", "Symbol ")) + String(value)
                 group.addArrangedSubview(cap)
             }
         }
@@ -1041,14 +1062,18 @@ final class KeyboardController: UIInputViewController {
         let cap = button(target.keyTitle, style: style) {
             $0.showPage(target)
         }
-        cap.accessibilityIdentifier = target.keyTitle
         switch target {
         case .letters:
+            cap.accessibilityIdentifier = "ABC"
             cap.configuration?.title = nil
             cap.configuration?.image = UIImage(systemName: "arrow.left")
-            cap.accessibilityLabel = "返回输入键盘"
-        case .numbers: cap.accessibilityLabel = "切换到数字键盘"
-        case .symbols: cap.accessibilityLabel = "切换到符号键盘"
+            cap.accessibilityLabel = L10n.text("返回输入键盘", "Back to Typing Keyboard")
+        case .numbers:
+            cap.accessibilityIdentifier = "123"
+            cap.accessibilityLabel = L10n.text("切换到数字键盘", "Switch to Number Keyboard")
+        case .symbols:
+            cap.accessibilityIdentifier = "keyboard-symbols"
+            cap.accessibilityLabel = L10n.text("切换到符号键盘", "Switch to Symbol Keyboard")
         }
         return cap
     }
@@ -1072,7 +1097,7 @@ final class KeyboardController: UIInputViewController {
         let shortcuts = usesASCIIPunctuation ? ["?", "#", "%", "&", "+", "…"] : ["？", "#", "%", "……", "《", "》"]
         for symbol in shortcuts {
             let cap = button(symbol) { $0.insertLiteral(symbol) }
-            cap.accessibilityLabel = "快捷符号 \(symbol)"
+            cap.accessibilityLabel = L10n.text("快捷符号 \(symbol)", "Quick Symbol \(symbol)")
             cap.accessibilityIdentifier = "quick-punctuation-\(symbol)"
             // These buttons share the available width, like the keys below them.
             cap.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1085,7 +1110,7 @@ final class KeyboardController: UIInputViewController {
         close.configuration?.contentInsets = .zero
         close.setContentHuggingPriority(.defaultLow, for: .horizontal)
         close.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        close.accessibilityLabel = "关闭数字和符号键盘"
+        close.accessibilityLabel = L10n.text("关闭数字和符号键盘", "Close Numbers and Symbols")
         close.accessibilityIdentifier = "close-quick-punctuation"
         quickPunctuation.addArrangedSubview(close)
     }
@@ -1135,7 +1160,8 @@ final class KeyboardController: UIInputViewController {
                 }
                 shift.configuration?.title = nil
                 shift.configuration?.image = UIImage(systemName: shifted ? "shift.fill" : "shift")
-                shift.accessibilityLabel = "Shift"
+                shift.accessibilityLabel = L10n.text("上档", "Shift")
+                shift.accessibilityIdentifier = "keyboard-shift"
                 shift.accessibilityTraits = shifted ? [.button, .selected] : .button
                 leading = shift
             } else if line == "asdfghjkl" && hasLetters && layout == .compact {
@@ -1144,7 +1170,7 @@ final class KeyboardController: UIInputViewController {
             for key in line {
                 if nineKeys, let digit = key.wholeNumberValue {
                     if digit == 1 {
-                        keysRow.addArrangedSubview(button("分词", style: .control) {
+                        keysRow.addArrangedSubview(button(L10n.text("分词", "Split"), style: .control) {
                             if !$0.composition.spelling.isEmpty { $0.composition.append("'") }
                         })
                     } else {
@@ -1179,7 +1205,6 @@ final class KeyboardController: UIInputViewController {
                 let delete = backspaceButton()
                 delete.configuration?.title = nil
                 delete.configuration?.image = UIImage(systemName: "delete.left")
-                delete.accessibilityLabel = "退格"
                 trailing = delete
             }
             if let leading, !(leading is UIButton) { trailing = UIView() }
@@ -1206,7 +1231,7 @@ final class KeyboardController: UIInputViewController {
         if needsInputModeSwitchKey {
             let globe = styledButton("", style: .control)
             globe.configuration?.image = UIImage(systemName: "globe")
-            globe.accessibilityLabel = "切换键盘"
+            globe.accessibilityLabel = L10n.text("切换键盘", "Switch Keyboard")
             globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
             controls.addArrangedSubview(globe)
             compactWidths.append((globe, 0.12))
@@ -1230,8 +1255,8 @@ final class KeyboardController: UIInputViewController {
             navigation.widthAnchor.constraint(equalToConstant: 150).isActive = true
         }
         let space = button("", style: .space) { $0.insert(defaultText: " ") }
-        space.accessibilityLabel = english ? "space" : "空格"
-        space.accessibilityHint = "长按开始语音转文字"
+        space.accessibilityLabel = L10n.text("空格", "Space")
+        space.accessibilityHint = L10n.text("长按开始语音转文字", "Touch and hold to start dictation")
         if layout == .compact && page == .letters && !nineKeys {
             space.configuration?.image = UIImage(systemName: "mic", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
             space.configuration?.baseForegroundColor = .secondaryLabel
@@ -1249,7 +1274,12 @@ final class KeyboardController: UIInputViewController {
             controls.addArrangedSubview(language)
             compactWidths.append((language, 0.12))
         }
-        let enter = button("回车", style: .accent) { $0.commitReturn() }
+        let enter = button(L10n.text("回车", "Return"), style: .accent) { $0.commitReturn() }
+        enter.configuration?.contentInsets.leading = 5
+        enter.configuration?.contentInsets.trailing = 5
+        enter.configuration?.titleLineBreakMode = .byClipping
+        enter.titleLabel?.numberOfLines = 1
+        enter.accessibilityIdentifier = "keyboard-return"
         enterKey = enter
         controls.addArrangedSubview(enter)
         enter.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: layout == .compact ? 0.20 : 0.16).isActive = true
@@ -1283,21 +1313,30 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func languageKey() -> UIButton {
-        let cap = button("中/英", style: .control) {
+        let chineseTitle = L10n.text("中", "ZH")
+        let englishTitle = L10n.text("英", "EN")
+        let titleText = "\(chineseTitle)/\(englishTitle)"
+        let cap = button(titleText, style: .control) {
             $0.finishComposition()
             $0.english.toggle()
             $0.shifted = false
             $0.rebuild()
         }
-        var title = AttributedString("中/英")
+        var title = AttributedString(titleText)
         title.foregroundColor = UIColor.secondaryLabel
-        if let range = title.range(of: english ? "英" : "中") {
+        if let range = title.range(of: english ? englishTitle : chineseTitle) {
             title[range].foregroundColor = YahTheme.accentUIColor
         }
         cap.configuration?.attributedTitle = title
-        cap.accessibilityLabel = "切换中英文"
-        cap.accessibilityValue = english ? "英文" : "中文"
-        cap.accessibilityIdentifier = english ? "中" : "英"
+        cap.configuration?.contentInsets.leading = 5
+        cap.configuration?.contentInsets.trailing = 5
+        cap.configuration?.titleLineBreakMode = .byClipping
+        cap.titleLabel?.numberOfLines = 1
+        cap.accessibilityLabel = english
+            ? L10n.text("切换为中文输入", "Switch to Chinese Input")
+            : L10n.text("切换为英文输入", "Switch to English Input")
+        cap.accessibilityValue = english ? L10n.text("英文", "English") : L10n.text("中文", "Chinese")
+        cap.accessibilityIdentifier = english ? "keyboard-switch-to-chinese" : "keyboard-switch-to-english"
         return cap
     }
 
@@ -1361,7 +1400,7 @@ final class KeyboardController: UIInputViewController {
         flick.symbol = symbol
         flick.direction = .up
         cap.addGestureRecognizer(flick)
-        cap.accessibilityHint = "上划输入" + String(symbol)
+        cap.accessibilityHint = L10n.text("上划输入\(symbol)", "Swipe up to type \(symbol)")
     }
 
     @objc private func insertFlickSymbol(_ gesture: SymbolFlick) {
@@ -1408,12 +1447,11 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func updateReturnTitle() {
-        let titles: [UIReturnKeyType: String] = [.send: "发送", .done: "完成",
-            .go: "前往", .next: "下一项", .join: "加入", .continue: "继续"]
-        let title = composition.spelling.isEmpty
-            ? titles[textDocumentProxy.returnKeyType ?? .default, default: "换行"] : "回车"
-        enterKey?.configuration?.title = title
-        enterKey?.accessibilityIdentifier = title == "换行" ? "回车" : title
+        let titles: [UIReturnKeyType: String] = [.send: L10n.text("发送", "Send"), .done: L10n.text("完成", "Done"),
+            .go: L10n.text("前往", "Go"), .next: L10n.text("下一项", "Next"), .join: L10n.text("加入", "Join"), .continue: L10n.text("继续", "Continue")]
+        enterKey?.configuration?.title = composition.spelling.isEmpty
+            ? titles[textDocumentProxy.returnKeyType ?? .default, default: L10n.text("换行", "New Line")]
+            : L10n.text("回车", "Return")
     }
 
     @objc private func moveCursor(_ gesture: UILongPressGestureRecognizer) {
@@ -1504,23 +1542,23 @@ final class KeyboardController: UIInputViewController {
             }
             return UIMenu(title: title, children: items)
         }
-        let height = sizeMenu("键盘高度", ["紧凑", "标准高度", "加高"], \.height)
-        let font = sizeMenu("按键字号", ["小号", "标准字号", "大号"], \.font)
-        let haptics = UIAction(title: "按键触感", state: appearance.haptics ? .on : .off) { [weak self] _ in
+        let height = sizeMenu(L10n.text("键盘高度", "Key Height"), [L10n.text("紧凑", "Compact"), L10n.text("标准高度", "Standard Height"), L10n.text("加高", "Tall")], \.height)
+        let font = sizeMenu(L10n.text("按键字号", "Key Size"), [L10n.text("小号", "Small"), L10n.text("标准字号", "Standard Size"), L10n.text("大号", "Large")], \.font)
+        let haptics = UIAction(title: L10n.text("按键触感", "Key Haptics"), state: appearance.haptics ? .on : .off) { [weak self] _ in
             guard let self else { return }
             appearance.haptics.toggle()
             appearance.save()
             if appearance.haptics { playKeyFeedback() } else { feedback = nil }
             refresh()
         }
-        let reset = UIAction(title: "恢复默认外观") { [weak self] _ in
+        let reset = UIAction(title: L10n.text("恢复默认外观", "Reset Appearance")) { [weak self] _ in
             guard let self else { return }
             appearance = KeyboardAppearance()
             appearance.save()
             feedback = nil
             updateAppearance()
         }
-        return UIMenu(title: "外观与触感", image: UIImage(systemName: "textformat.size"),
+        return UIMenu(title: L10n.text("外观与触感", "Appearance"), image: UIImage(systemName: "textformat.size"),
                       children: [height, font, haptics, reset])
     }
 
@@ -1614,6 +1652,7 @@ final class KeyboardController: UIInputViewController {
 
     private func backspaceButton() -> UIButton {
         let key = button("⌫", style: .control) { $0.backspace() }
+        key.accessibilityLabel = L10n.text("退格", "Delete")
         let hold = UILongPressGestureRecognizer(target: self, action: #selector(repeatBackspace(_:)))
         hold.minimumPressDuration = 0.4
         key.addGestureRecognizer(hold)
@@ -1662,10 +1701,10 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func phraseMenu() -> UIMenu {
-        UIMenu(title: "快捷短语", image: UIImage(systemName: "text.quote"), children: [UIDeferredMenuElement.uncached { [weak self] complete in
+        UIMenu(title: L10n.text("快捷短语", "Quick Phrases"), image: UIImage(systemName: "text.quote"), children: [UIDeferredMenuElement.uncached { [weak self] complete in
             guard let self else { complete([]); return }
             let saved = phrases.entries
-            let save = UIAction(title: "收藏选中文字", image: UIImage(systemName: "plus")) { [weak self] _ in
+            let save = UIAction(title: L10n.text("收藏选中文字", "Save Selected Text"), image: UIImage(systemName: "plus")) { [weak self] _ in
                 guard let self, let selection = textDocumentProxy.selectedText else { return }
                 phrases.add(selection)
             }
@@ -1679,7 +1718,7 @@ final class KeyboardController: UIInputViewController {
             }
             actions.append(save)
             if !saved.isEmpty {
-                actions.append(UIMenu(title: "移除短语", children: saved.map { phrase in
+                actions.append(UIMenu(title: L10n.text("移除短语", "Remove Phrases"), children: saved.map { phrase in
                     UIAction(title: phrase, attributes: .destructive) { [weak self] _ in
                         self?.phrases.remove(phrase)
                     }
@@ -1741,7 +1780,7 @@ final class KeyboardController: UIInputViewController {
                 if let text = keyboard.composition.selectNative(at: 0) { keyboard.commitTypedText(text) }
             }
             choice.configuration?.baseForegroundColor = .systemIndigo
-            choice.accessibilityLabel = "纠错候选，" + match.word
+            choice.accessibilityLabel = L10n.text("纠错候选，", "Correction, ") + match.word
             return choice
         }
     }
@@ -1937,7 +1976,7 @@ final class KeyboardController: UIInputViewController {
                 if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
             }
             if i == 0 {
-                choice.accessibilityValue = "首选"
+                choice.accessibilityValue = L10n.text("首选", "Preferred")
                 choice.accessibilityIdentifier = "candidate-strip-preferred-word:\(word)"
             } else {
                 choice.accessibilityIdentifier = "candidate-strip-first-page-word:\(i):\(word)"
@@ -2233,7 +2272,6 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         cancelConfig.baseBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.24, alpha: 1) : UIColor.black.withAlphaComponent(0.08) }
         cancelConfig.baseForegroundColor = .secondaryLabel
         cancelButton.configuration = cancelConfig
-        cancelButton.accessibilityLabel = "取消录音"
         cancelButton.accessibilityIdentifier = "voice-panel-cancel"
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
         cancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
@@ -2244,12 +2282,10 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         permissionMessage.textColor = .secondaryLabel
         permissionMessage.numberOfLines = 0
         permissionMessage.textAlignment = .center
-        permissionButton.setTitle("立即开启", for: .normal)
         permissionButton.accessibilityIdentifier = "voice-permission-authorize"
         permissionButton.addAction(UIAction { [weak self] _ in self?.onAuthorize?() }, for: .touchUpInside)
         settingsContainer.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
-        permissionCancelButton.setTitle("取消", for: .normal)
         permissionCancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
         let permissionActions = UIStackView(arrangedSubviews: [permissionCancelButton, permissionButton])
         permissionActions.spacing = 10
@@ -2311,6 +2347,12 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func refreshDisplayLanguage() {
+        cancelButton.accessibilityLabel = L10n.text("取消录音", "Cancel Recording")
+        permissionButton.setTitle(L10n.text("立即开启", "Enable"), for: .normal)
+        permissionCancelButton.setTitle(L10n.text("取消", "Cancel"), for: .normal)
+    }
 
     func setSettingsView(_ settingsView: UIView) {
         settingsView.translatesAutoresizingMaskIntoConstraints = false
@@ -2404,12 +2446,12 @@ private final class KeyboardSettingsPanel: UIView {
         case root, schemes, outputForm, appearance, phrases, voice
         var title: String {
             switch self {
-            case .root: return "设置"
-            case .schemes: return "输入方案"
-            case .outputForm: return "输出字形"
-            case .appearance: return "外观与触感"
-            case .phrases: return "快捷短语"
-            case .voice: return "语音工具"
+            case .root: return L10n.text("设置", "Settings")
+            case .schemes: return L10n.text("输入方案", "Input Scheme")
+            case .outputForm: return L10n.text("输出字形", "Output Script")
+            case .appearance: return L10n.text("外观与触感", "Appearance")
+            case .phrases: return L10n.text("快捷短语", "Quick Phrases")
+            case .voice: return L10n.text("语音工具", "Dictation")
             }
         }
     }
@@ -2461,7 +2503,6 @@ private final class KeyboardSettingsPanel: UIView {
         ])
 
         var backConfig = UIButton.Configuration.plain()
-        backConfig.title = "返回"
         backConfig.image = UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
         backConfig.imagePadding = 3
         backConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 8)
@@ -2477,7 +2518,6 @@ private final class KeyboardSettingsPanel: UIView {
         titleLabel.textColor = .label
 
         var closeConfig = UIButton.Configuration.plain()
-        closeConfig.title = "完成"
         closeConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
         closeButton.configuration = closeConfig
         closeButton.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
@@ -2516,6 +2556,8 @@ private final class KeyboardSettingsPanel: UIView {
     func render(_ state: State) {
         lastState = state
         navBar.isHidden = (page == .root)
+        backButton.configuration?.title = L10n.text("返回", "Back")
+        closeButton.configuration?.title = L10n.text("完成", "Done")
         titleLabel.text = page.title
         contentStack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         scrollView.setContentOffset(.zero, animated: false)
@@ -2538,13 +2580,13 @@ private final class KeyboardSettingsPanel: UIView {
 
     private func renderRoot(_ state: State) {
         let row1 = UIStackView(arrangedSubviews: [
-            makeTile(icon: "keyboard", title: "输入方案", subtitle: state.currentSchemeTitle, active: false) { [weak self] in
+            makeTile(icon: "keyboard", title: L10n.text("输入方案", "Input Scheme"), subtitle: state.currentSchemeTitle, active: false) { [weak self] in
                 self?.navigate(to: .schemes)
             },
-            makeTile(icon: "character.book.closed", title: "输出字形", subtitle: state.currentOutputFormTitle, active: false) { [weak self] in
+            makeTile(icon: "character.book.closed", title: L10n.text("输出字形", "Output Script"), subtitle: state.currentOutputFormTitle, active: false) { [weak self] in
                 self?.navigate(to: .outputForm)
             },
-            makeTile(icon: "slider.horizontal.3", title: "外观与触感", subtitle: "高度 · 字号", active: false) { [weak self] in
+            makeTile(icon: "slider.horizontal.3", title: L10n.text("外观与触感", "Appearance"), subtitle: L10n.text("高度 · 字号", "Height · Size"), active: false) { [weak self] in
                 self?.navigate(to: .appearance)
             }
         ])
@@ -2552,14 +2594,16 @@ private final class KeyboardSettingsPanel: UIView {
         row1.spacing = 8
         row1.heightAnchor.constraint(equalToConstant: 82).isActive = true
 
+        let count = state.phrases.count.formatted(.number.locale(L10n.locale))
+        let phraseCount = state.phrases.isEmpty ? L10n.text("暂无", "None") : L10n.text("\(count) 条", "\(count) saved")
         let row2 = UIStackView(arrangedSubviews: [
-            makeTile(icon: "text.quote", title: "快捷短语", subtitle: state.phrases.isEmpty ? "暂无" : "\(state.phrases.count) 条", active: false) { [weak self] in
+            makeTile(icon: "text.quote", title: L10n.text("快捷短语", "Quick Phrases"), subtitle: phraseCount, active: false) { [weak self] in
                 self?.navigate(to: .phrases)
             },
-            makeTile(icon: "sparkles", title: "按上文选词", subtitle: state.contextualEnabled ? "已开启" : "已关闭", active: state.contextualEnabled) { [weak self] in
+            makeTile(icon: "sparkles", title: L10n.text("按上文选词", "Context Ranking"), subtitle: state.contextualEnabled ? L10n.text("已开启", "On") : L10n.text("已关闭", "Off"), active: state.contextualEnabled) { [weak self] in
                 self?.onToggleContextual?()
             },
-            makeTile(icon: "mic.fill", title: "语音工具", subtitle: state.hasStandby ? "待机中" : "语音输入", active: state.hasStandby) { [weak self] in
+            makeTile(icon: "mic.fill", title: L10n.text("语音工具", "Dictation"), subtitle: state.hasStandby ? L10n.text("待机中", "Standby") : L10n.text("语音输入", "Dictation"), active: state.hasStandby) { [weak self] in
                 guard let self else { return }
                 if state.hasStandby || state.hasUninsertedVoice {
                     navigate(to: .voice)
@@ -2580,7 +2624,7 @@ private final class KeyboardSettingsPanel: UIView {
         addOptionGrid(state.schemes) { [weak self] id in self?.onSelectScheme?(id) }
         if !state.communitySchemes.isEmpty {
             let label = UILabel()
-            label.text = "社区方案"
+            label.text = L10n.text("社区方案", "Community Schemes")
             label.font = .preferredFont(forTextStyle: .caption1).withWeight(.medium)
             label.textColor = .secondaryLabel
             contentStack.addArrangedSubview(label)
@@ -2594,22 +2638,22 @@ private final class KeyboardSettingsPanel: UIView {
 
     private func renderAppearance(_ state: State) {
         contentStack.addArrangedSubview(makeSegmentedRow(
-            title: "键盘高度",
-            items: [("紧凑", -1), ("标准", 0), ("加高", 1)],
+            title: L10n.text("键盘高度", "Key Height"),
+            items: [(L10n.text("紧凑", "Compact"), -1), (L10n.text("标准", "Standard"), 0), (L10n.text("加高", "Tall"), 1)],
             selected: state.heightLevel
         ) { [weak self] value in self?.onSetHeight?(value) })
 
         contentStack.addArrangedSubview(makeSegmentedRow(
-            title: "按键字号",
-            items: [("小号", -1), ("标准", 0), ("大号", 1)],
+            title: L10n.text("按键字号", "Key Size"),
+            items: [(L10n.text("小号", "Small"), -1), (L10n.text("标准", "Standard"), 0), (L10n.text("大号", "Large"), 1)],
             selected: state.fontLevel
         ) { [weak self] value in self?.onSetFont?(value) })
 
         let bottomRow = UIStackView(arrangedSubviews: [
-            makeActionChip(title: state.hapticsEnabled ? "按键触感：开" : "按键触感：关",
+            makeActionChip(title: state.hapticsEnabled ? L10n.text("按键触感：开", "Key Haptics On") : L10n.text("按键触感：关", "Key Haptics Off"),
                            icon: "hand.tap",
                            active: state.hapticsEnabled) { [weak self] in self?.onToggleHaptics?() },
-            makeActionChip(title: "恢复默认", icon: "arrow.counterclockwise", active: false) { [weak self] in
+            makeActionChip(title: L10n.text("恢复默认", "Reset Defaults"), icon: "arrow.counterclockwise", active: false) { [weak self] in
                 self?.onResetAppearance?()
             }
         ])
@@ -2621,7 +2665,7 @@ private final class KeyboardSettingsPanel: UIView {
 
     private func renderPhrases(_ state: State) {
         let saveButton = makeActionChip(
-            title: state.canSaveSelection ? "收藏当前选中文字" : "先选中文字即可收藏",
+            title: state.canSaveSelection ? L10n.text("收藏当前选中文字", "Save Selected Text") : L10n.text("先选中文字即可收藏", "Select Text to Save It"),
             icon: "plus.circle",
             active: state.canSaveSelection
         ) { [weak self] in self?.onSaveSelectionPhrase?() }
@@ -2631,7 +2675,7 @@ private final class KeyboardSettingsPanel: UIView {
 
         if state.phrases.isEmpty {
             let empty = UILabel()
-            empty.text = "暂无收藏短语"
+            empty.text = L10n.text("暂无收藏短语", "No Saved Phrases")
             empty.font = .preferredFont(forTextStyle: .footnote)
             empty.textColor = .secondaryLabel
             empty.textAlignment = .center
@@ -2646,6 +2690,7 @@ private final class KeyboardSettingsPanel: UIView {
                 }
                 let delBtn = UIButton(type: .system)
                 delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
+                delBtn.accessibilityLabel = L10n.text("移除短语，\(phrase)", "Remove phrase, \(phrase)")
                 delBtn.tintColor = .systemRed
                 delBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
                 delBtn.addAction(UIAction { [weak self] _ in self?.onRemovePhrase?(phrase) }, for: .touchUpInside)
@@ -2658,21 +2703,21 @@ private final class KeyboardSettingsPanel: UIView {
     }
 
     private func renderVoice(_ state: State) {
-        let startBtn = makeActionChip(title: "开始语音输入", icon: "mic.fill", active: true) { [weak self] in
+        let startBtn = makeActionChip(title: L10n.text("开始语音输入", "Start Dictation"), icon: "mic.fill", active: true) { [weak self] in
             self?.onStartVoice?()
         }
         startBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         contentStack.addArrangedSubview(startBtn)
 
         if state.hasUninsertedVoice {
-            let insertBtn = makeActionChip(title: "插入上段听写", icon: "text.badge.plus", active: false) { [weak self] in
+            let insertBtn = makeActionChip(title: L10n.text("插入上段听写", "Insert Last Transcript"), icon: "text.badge.plus", active: false) { [weak self] in
                 self?.onInsertLatestVoice?()
             }
             insertBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
             contentStack.addArrangedSubview(insertBtn)
         }
         if state.hasStandby {
-            let endBtn = makeActionChip(title: state.endingStandby ? "正在结束连续听写…" : "结束连续听写",
+            let endBtn = makeActionChip(title: state.endingStandby ? L10n.text("正在结束连续听写…", "Ending Continuous Dictation…") : L10n.text("结束连续听写", "End Continuous Dictation"),
                                         icon: "power",
                                         active: false) { [weak self] in self?.onEndStandby?() }
             endBtn.isEnabled = !state.endingStandby
@@ -2698,6 +2743,7 @@ private final class KeyboardSettingsPanel: UIView {
         config.title = title
         config.subtitle = subtitle
         config.titleAlignment = .center
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
         config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
             var out = attr
             out.font = .systemFont(ofSize: 13, weight: .medium)
@@ -2710,6 +2756,8 @@ private final class KeyboardSettingsPanel: UIView {
             return out
         }
         btn.configuration = config
+        btn.titleLabel?.adjustsFontSizeToFitWidth = true
+        btn.titleLabel?.minimumScaleFactor = 0.8
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return btn
     }
@@ -2747,6 +2795,8 @@ private final class KeyboardSettingsPanel: UIView {
         label.font = .systemFont(ofSize: 13, weight: .medium)
         label.textColor = .secondaryLabel
         label.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        label.adjustsFontSizeToFitWidth = true
+        label.minimumScaleFactor = 0.8
         row.addArrangedSubview(label)
 
         let pills = UIStackView()
@@ -2767,6 +2817,7 @@ private final class KeyboardSettingsPanel: UIView {
         config.title = title
         config.image = icon.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)) }
         config.imagePadding = 5
+        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
         config.baseBackgroundColor = active ? Self.activeTileColor : Self.tileColor
         config.baseForegroundColor = active ? YahTheme.accentUIColor : .label
         config.background.cornerRadius = 10
@@ -2776,6 +2827,8 @@ private final class KeyboardSettingsPanel: UIView {
             return out
         }
         btn.configuration = config
+        btn.titleLabel?.adjustsFontSizeToFitWidth = true
+        btn.titleLabel?.minimumScaleFactor = 0.8
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return btn
     }

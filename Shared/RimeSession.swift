@@ -9,19 +9,19 @@ enum RimeOutputForm: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .simplified: return "简体"
-        case .traditional: return "通用繁体"
-        case .taiwan: return "台湾繁体"
-        case .hongKong: return "香港繁体"
+        case .simplified: return L10n.text("简体", "Simplified")
+        case .traditional: return L10n.text("通用繁体", "Traditional")
+        case .taiwan: return L10n.text("台湾繁体", "Traditional (Taiwan)")
+        case .hongKong: return L10n.text("香港繁体", "Traditional (Hong Kong)")
         }
     }
 
     var suffix: String {
         switch self {
         case .simplified: return ""
-        case .traditional: return "·繁"
-        case .taiwan: return "·台"
-        case .hongKong: return "·港"
+        case .traditional: return L10n.text("·繁", " · Trad.")
+        case .taiwan: return L10n.text("·台", " · TW")
+        case .hongKong: return L10n.text("·港", " · HK")
         }
     }
 

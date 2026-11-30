@@ -2,7 +2,7 @@ import UIKit
 
 /// Browses and filters candidates for the active composition.
 final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
-    private let lengths = UISegmentedControl(items: ["全部", "1 字", "2 字", "3 字", "4 字以上"])
+    private let lengths = UISegmentedControl(items: ["", "", "", "", ""])
     private let words: UICollectionView
     private let empty = UILabel()
     private let fetch: (Int, Int) -> [String]
@@ -31,7 +31,6 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
         axis = .vertical
         spacing = 2
         lengths.selectedSegmentIndex = 0
-        lengths.accessibilityLabel = "按候选字数筛选"
         lengths.addAction(UIAction { [weak self] _ in self?.reload() }, for: .valueChanged)
         addArrangedSubview(lengths)
         words.backgroundColor = .systemGray5
@@ -43,15 +42,29 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
         words.register(UICollectionViewCell.self, forCellWithReuseIdentifier: "word")
         words.dataSource = self
         words.delegate = self
-        empty.text = "没有符合字数的候选"
         empty.textAlignment = .center
         empty.textColor = .secondaryLabel
         words.backgroundView = empty
         addArrangedSubview(words)
         isHidden = true
+        refreshDisplayLanguage()
     }
 
     required init(coder: NSCoder) { fatalError("Use init(fetch:pick:)") }
+
+    func refreshDisplayLanguage() {
+        let titles = [L10n.text("全部", "All"), L10n.text("1 字", "1"), L10n.text("2 字", "2"),
+                      L10n.text("3 字", "3"), L10n.text("4 字以上", "4+")]
+        for (index, title) in titles.enumerated() {
+            lengths.setTitle(title, forSegmentAt: index)
+        }
+        lengths.accessibilityLabel = L10n.text("按候选字数筛选", "Filter Candidates by Length")
+        empty.text = L10n.text("没有符合字数的候选", "No candidates of this length")
+        if !isHidden {
+            words.collectionViewLayout.invalidateLayout()
+            words.reloadData()
+        }
+    }
 
     func show() {
         isHidden = false
@@ -110,7 +123,7 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = words.dequeueReusableCell(withReuseIdentifier: "word", for: indexPath)
         let isWord = matches.indices.contains(indexPath.item)
-        let title = isWord ? matches[indexPath.item].text : "更多候选"
+        let title = isWord ? matches[indexPath.item].text : L10n.text("更多候选", "More Candidates")
         var content = UIListContentConfiguration.cell()
         content.text = title
         content.textProperties.font = wordFont
@@ -132,7 +145,7 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
 
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
-        let text = matches.indices.contains(indexPath.item) ? matches[indexPath.item].text : "更多候选"
+        let text = matches.indices.contains(indexPath.item) ? matches[indexPath.item].text : L10n.text("更多候选", "More Candidates")
         let width = (text as NSString).size(withAttributes: [.font: wordFont]).width
         return CGSize(width: min(max(52, ceil(width) + 24), max(52, collectionView.bounds.width - 8)),
                       height: max(42, ceil(wordFont.lineHeight) + 10))
