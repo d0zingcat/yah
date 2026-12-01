@@ -41,7 +41,7 @@ struct PersonalLexicon {
         var errorDescription: String? {
             switch self {
             case .line(let n): return "第 \(n) 行格式有误。请用制表符分隔词条、字母编码和可选的整数权重。"
-            case .dictionaryHeader: return "请选择含有行内词条的独立 Rime 词典。需依赖其他词典或自定义列顺序的文件，请用社区方案文件夹部署。"
+            case .dictionaryHeader: return "无法识别或支持此 Rime 词典头。请选择含有行内词条的独立词典；依赖其他词典或使用不支持的列配置时，请用社区方案文件夹部署。"
             case .encoding: return "请使用 UTF-8 编码的文本文件。"
             case .empty: return "没有找到可导入的词条。"
             case .tooLarge: return "个人词库最多支持 4 MB 的 UTF-8 词条文本。"
@@ -67,15 +67,31 @@ struct PersonalLexicon {
             guard let opening = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }),
                   let closing = lines[lines.index(after: opening)...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "..." })
             else { throw ImportError.dictionaryHeader }
+            guard lines[..<opening].allSatisfy({
+                let line = $0.trimmingCharacters(in: .whitespaces)
+                return line.isEmpty || line.hasPrefix("#")
+            }) else { throw ImportError.dictionaryHeader }
             for line in lines[lines.index(after: opening)..<closing] {
                 let property = line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+                if property.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+                if line.first?.isWhitespace == true { continue }
                 let keyValue = property.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-                guard keyValue.count == 2 else { continue }
+                guard keyValue.count == 2 else {
+                    throw ImportError.dictionaryHeader
+                }
                 let key = keyValue[0].trimmingCharacters(in: .whitespaces)
+                guard !key.isEmpty, key.utf8.allSatisfy({
+                    (97...122).contains($0) || (65...90).contains($0) || (48...57).contains($0) || $0 == 95 || $0 == 45
+                }) else { throw ImportError.dictionaryHeader }
                 if key == "import_tables" { throw ImportError.dictionaryHeader }
                 if key == "columns" {
-                    let order = keyValue[1].filter { !$0.isWhitespace }
-                    guard order == "[text,code,weight]" || order == "[text,code]" else { throw ImportError.dictionaryHeader }
+                    let value = keyValue[1].trimmingCharacters(in: .whitespaces)
+                    guard value.hasPrefix("["), value.hasSuffix("]") else { throw ImportError.dictionaryHeader }
+                    let order = value.dropFirst().dropLast().split(separator: ",", omittingEmptySubsequences: false)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                    guard order == ["text", "code", "weight"] || order == ["text", "code"] else {
+                        throw ImportError.dictionaryHeader
+                    }
                 }
             }
             start = lines.index(after: closing)
@@ -85,7 +101,7 @@ struct PersonalLexicon {
             let raw = lines[index]
             let line = String(raw).trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix("#") { continue }
-            let fields = line.components(separatedBy: "\t")
+            let fields = String(raw).components(separatedBy: "\t")
             guard (2...3).contains(fields.count) else { throw ImportError.line(index + 1) }
             let phrase = fields[0].trimmingCharacters(in: .whitespaces)
             let code = fields[1].lowercased().replacingOccurrences(of: "ü", with: "v")
