@@ -64,6 +64,11 @@ final class ContextCheck: UIResponder, UIApplicationDelegate {
                 try require(composition.candidates == original, "Opt-out for " + cells[1])
             }
             results.append("\(count) examples: \(before) native first choices, \(after) contextual, \(promoted) reordered")
+            type("xianshi")
+            let nativeDisplay = composition.candidates
+            try require(nativeDisplay.first == "显示", "Display regression baseline")
+            rank("体感温度高于")
+            try require(composition.candidates == nativeDisplay, "Recent context cue")
             type("shuxue")
             let native = composition.candidates
             rank("老师表示学生需要")
