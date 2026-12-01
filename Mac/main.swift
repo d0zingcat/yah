@@ -56,7 +56,7 @@ class YahController: IMKInputController {
             }
         }
         let menu = composition.candidates.enumerated().map { "\($0.offset + 1)\($0.element)" }.joined(separator: " ")
-        let marked = composition.spelling.isEmpty ? "" : composition.spelling + "  " + menu
+        let marked = composition.spelling.isEmpty ? "" : composition.displaySpelling + "  " + menu
         client.setMarkedText(marked, selectionRange: NSRange(location: marked.utf16.count, length: 0), replacementRange: replacement)
         return true
     }
