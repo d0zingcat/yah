@@ -380,7 +380,7 @@ private struct VoiceSetupView: View {
                             Label(enablingStandby ? "正在准备麦克风…" : standbyStartTitle, systemImage: "mic")
                         }
                         .disabled(phase != .idle || enablingStandby)
-                        Text("先在系统设置 → 通用 → 键盘 → 键盘 → YaH 中开启「允许完全访问」。待机时麦克风橙点会亮起，待命声音会被丢弃。只有在键盘上点开始后才会录下本段；待机结束后橙点熄灭。")
+                        Text("先在系统设置 → 通用 → 键盘 → 键盘 → YaH 中开启「允许完全访问」。待机时仅在后台保活且不占用麦克风；只有在键盘上点开始后才会亮起橙点录音，录完即熄灭。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     if phase == .requestingPermission { ProgressView("正在准备麦克风…") }
