@@ -568,6 +568,9 @@ final class VoiceRecorder: NSObject {
                     try? AVAudioApplication.shared.setInputMuted(false)
                 }
                 _ = try startStandbyEngine(remaining: duration)
+                if strategy == .engineInputMute, #available(iOS 17.0, *) {
+                    try? AVAudioApplication.shared.setInputMuted(true)
+                }
                 VoiceDebugLog.info("Recorder", "enableStandby ready (\(strategy.rawValue))")
             case .recorderPause:
                 let backingURL = Self.newFile
