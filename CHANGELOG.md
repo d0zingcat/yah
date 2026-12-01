@@ -4,6 +4,10 @@
 
 ## 2026-12-01
 
+### 0.1 (46)
+
+- 语音待机录音从 `AVAudioEngine` 切换为 `AVAudioRecorder`（配合 1 LSB 后台静音保活），验证停录熄灭灵动岛橙点后能否在后台免跳转直接再次启动录音。
+
 ### 0.1 (45)
 
 - 语音待机 `.playAndRecord` 会话移除 `.mixWithOthers`（改为非混音会话），验证后台恢复 `AVAudioEngine` 录音是否不再触发 CoreAudio 2003329396。
