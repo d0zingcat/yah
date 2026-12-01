@@ -22,6 +22,21 @@ struct CommunitySchemes: Codable {
         return try? JSONDecoder().decode(Self.self, from: data)
     }
 
+    static func schemaIDs(in folder: URL) throws -> [String] {
+        let files = try FileManager.default.contentsOfDirectory(
+            at: folder,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )
+        var ids: [String] = []
+        for file in files where file.lastPathComponent.hasSuffix(".schema.yaml") {
+            let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isSymbolicLink != true, values.isRegularFile == true else { continue }
+            ids.append(String(file.lastPathComponent.dropLast(".schema.yaml".count)))
+        }
+        return ids.sorted()
+    }
+
     func directory() throws -> URL {
         try Self.root().appendingPathComponent(revision.uuidString, isDirectory: true)
     }
