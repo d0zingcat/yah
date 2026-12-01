@@ -14,6 +14,192 @@ struct InputStatisticsDay: Equatable {
     var total: Int { typed + voice }
 }
 
+struct InputStatisticsHeatmap {
+    struct Cell: Equatable {
+        let dayKey: Int
+        let total: Int
+        /// GitHub-style level: 0 for no input, otherwise 1...4 by quartile.
+        let intensity: Int
+    }
+
+    let weeks: Int
+    let today: Int
+    /// `weeks` columns, oldest first. Each column holds 7 rows Monday...Sunday.
+    /// The last column is the week containing `today`; days after `today` are nil.
+    let columns: [[Cell?]]
+    /// Month label at the first column whose Monday-week contains the 1st of a month.
+    /// GitHub-style trailing-edge rule: drops labels with `column > weeks - 3`
+    /// (fewer than 3 columns remain to the right, including itself) so a
+    /// ~2-column-wide left-anchored label cannot overflow past the card edge.
+    let monthLabels: [(column: Int, text: String)]
+    let activeDays: Int
+    let windowTotal: Int
+    let longestStreak: Int
+    let currentStreak: Int
+
+    init(days: [Int: InputStatisticsDay], endingOn today: Int, weeks: Int, calendar: Calendar) {
+        var normalized = Calendar(identifier: .gregorian)
+        normalized.timeZone = calendar.timeZone
+        normalized.locale = calendar.locale
+        normalized.firstWeekday = 2
+        normalized.minimumDaysInFirstWeek = 4
+        let calendar = normalized
+
+        func date(forDayKey key: Int) -> Date? {
+            var parts = DateComponents()
+            parts.year = key / 10_000
+            parts.month = (key / 100) % 100
+            parts.day = key % 100
+            parts.hour = 12
+            return calendar.date(from: parts)
+        }
+
+        func dayKey(for date: Date) -> Int {
+            let parts = calendar.dateComponents([.year, .month, .day], from: date)
+            return (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
+        }
+
+        self.weeks = weeks
+        self.today = today
+        guard weeks > 0, let todayDate = date(forDayKey: today) else {
+            self.columns = []
+            self.monthLabels = []
+            self.activeDays = 0
+            self.windowTotal = 0
+            self.longestStreak = 0
+            self.currentStreak = 0
+            return
+        }
+        let lastMonday = calendar.dateInterval(of: .weekOfYear, for: todayDate)?.start
+            ?? calendar.startOfDay(for: todayDate)
+        let firstMonday = calendar.date(byAdding: .weekOfYear, value: -(weeks - 1), to: lastMonday)
+            ?? lastMonday
+
+        func monday(ofColumn column: Int) -> Date {
+            calendar.date(byAdding: .weekOfYear, value: column, to: firstMonday) ?? firstMonday
+        }
+
+        // Chronological (key, total) pairs for every rendered day, oldest first.
+        var ordered: [(key: Int, total: Int)] = []
+        ordered.reserveCapacity(weeks * 7)
+        var rawColumns: [[(key: Int, total: Int)?]] = []
+        for column in 0..<weeks {
+            let monday = monday(ofColumn: column)
+            var cells: [(key: Int, total: Int)?] = []
+            for row in 0..<7 {
+                let date = calendar.date(byAdding: .day, value: row, to: monday) ?? monday
+                let key = dayKey(for: date)
+                guard key <= today else {
+                    cells.append(nil)
+                    continue
+                }
+                let total = days[key]?.total ?? 0
+                cells.append((key, total))
+                ordered.append((key, total))
+            }
+            rawColumns.append(cells)
+        }
+
+        // Quartile intensities over the non-zero totals in the visible window.
+        let nonZero = ordered.map(\.total).filter { $0 > 0 }.sorted()
+        var intensityForTotal: [Int: Int] = [:]
+        if let first = nonZero.first, let last = nonZero.last {
+            if first == last {
+                intensityForTotal[first] = 4
+            } else {
+                let count = nonZero.count
+                func percentile(_ fraction: Double) -> Int {
+                    let rank = Int(ceil(fraction * Double(count)))
+                    return nonZero[max(0, min(count - 1, rank - 1))]
+                }
+                let p25 = percentile(0.25)
+                let p50 = percentile(0.5)
+                let p75 = percentile(0.75)
+                for value in Set(nonZero) {
+                    if value <= p25 { intensityForTotal[value] = 1 }
+                    else if value <= p50 { intensityForTotal[value] = 2 }
+                    else if value <= p75 { intensityForTotal[value] = 3 }
+                    else { intensityForTotal[value] = 4 }
+                }
+            }
+        }
+
+        self.columns = rawColumns.map { column in
+            column.map { entry in
+                guard let entry else { return nil }
+                return Cell(
+                    dayKey: entry.key,
+                    total: entry.total,
+                    intensity: entry.total == 0 ? 0 : (intensityForTotal[entry.total] ?? 0)
+                )
+            }
+        }
+
+        // One label per month at the first column whose Monday-week holds the 1st.
+        var candidates: [(column: Int, text: String)] = []
+        for column in 0..<weeks {
+            let monday = monday(ofColumn: column)
+            for row in 0..<7 {
+                let date = calendar.date(byAdding: .day, value: row, to: monday) ?? monday
+                let parts = calendar.dateComponents([.day, .month], from: date)
+                if parts.day == 1, let month = parts.month {
+                    candidates.append((column, "\(month)月"))
+                    break
+                }
+            }
+        }
+        // Trailing-edge rule first: a ~2-column-wide left-anchored label needs
+        // 3 columns of room (itself + 2 to the right) to stay inside the card.
+        candidates.removeAll { $0.column > weeks - 3 }
+        var kept: [(column: Int, text: String)] = []
+        for candidate in candidates {
+            if let last = kept.last, candidate.column - last.column < 3 { continue }
+            kept.append(candidate)
+        }
+        if kept.count >= 2, kept[0].column == 0, kept[1].column - kept[0].column <= 3 {
+            kept.removeFirst()
+        }
+        self.monthLabels = kept
+
+        var activeDays = 0
+        var windowTotal = 0
+        var longestStreak = 0
+        var run = 0
+        for entry in ordered {
+            windowTotal += entry.total
+            if entry.total > 0 {
+                activeDays += 1
+                run += 1
+                longestStreak = max(longestStreak, run)
+            } else {
+                run = 0
+            }
+        }
+        self.activeDays = activeDays
+        self.windowTotal = windowTotal
+        self.longestStreak = longestStreak
+
+        // Current streak ends today, or yesterday when today has no input yet.
+        let totalsByKey = Dictionary(uniqueKeysWithValues: ordered.map { ($0.key, $0.total) })
+        var cursor = today
+        if (totalsByKey[today] ?? 0) == 0,
+           let todayDate = date(forDayKey: today),
+           let yesterday = calendar.date(byAdding: .day, value: -1, to: todayDate) {
+            cursor = dayKey(for: yesterday)
+        }
+        var currentStreak = 0
+        while let total = totalsByKey[cursor], total > 0 {
+            currentStreak += 1
+            guard let date = date(forDayKey: cursor),
+                  let previous = calendar.date(byAdding: .day, value: -1, to: date) else { break }
+            let previousKey = dayKey(for: previous)
+            guard totalsByKey[previousKey] != nil else { break }
+            cursor = previousKey
+        }
+        self.currentStreak = currentStreak
+    }
+}
+
 struct InputStatisticsSnapshot: Equatable {
     let days: [Int: InputStatisticsDay]
     let sharedStorageAvailable: Bool

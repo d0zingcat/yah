@@ -103,6 +103,134 @@ enum InputStatisticsValidation {
                                otherShared: overlappingShared, sourceID: sourceID,
                                day: 20261203, typed: 4, voice: 5)
 
+        var heatmapCalendar = Calendar(identifier: .gregorian)
+        heatmapCalendar.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+        heatmapCalendar.firstWeekday = 2
+        heatmapCalendar.minimumDaysInFirstWeek = 4
+        // 20261201 is a Tuesday.
+        let heatmapToday = 20261201
+        func heatmapDayKey(for date: Date) -> Int {
+            let parts = heatmapCalendar.dateComponents([.year, .month, .day], from: date)
+            return (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
+        }
+        func heatmapDate(forDayKey key: Int) -> Date {
+            var parts = DateComponents()
+            parts.year = key / 10_000
+            parts.month = (key / 100) % 100
+            parts.day = key % 100
+            parts.hour = 12
+            return heatmapCalendar.date(from: parts)!
+        }
+        func heatmapIntensity(in heatmap: InputStatisticsHeatmap, dayKey: Int) -> Int? {
+            for column in heatmap.columns {
+                for cell in column {
+                    if cell?.dayKey == dayKey { return cell?.intensity }
+                }
+            }
+            return nil
+        }
+
+        let emptyHeatmap = InputStatisticsHeatmap(days: [:], endingOn: heatmapToday, weeks: 20, calendar: heatmapCalendar)
+        expect(emptyHeatmap.columns.count == 20)
+        expect(emptyHeatmap.columns.allSatisfy { $0.count == 7 })
+        expect(emptyHeatmap.columns[19][0]?.dayKey == 20261130)
+        expect(emptyHeatmap.columns[19][1]?.dayKey == 20261201)
+        expect(emptyHeatmap.columns[19][2] == nil)
+        expect(emptyHeatmap.columns[19][3] == nil)
+        expect(emptyHeatmap.columns[19][4] == nil)
+        expect(emptyHeatmap.columns[19][5] == nil)
+        expect(emptyHeatmap.columns[19][6] == nil)
+        let heatmapLastMonday = heatmapCalendar.dateInterval(of: .weekOfYear, for: heatmapDate(forDayKey: heatmapToday))!.start
+        expect(heatmapDayKey(for: heatmapLastMonday) == 20261130)
+        let heatmapFirstMonday = heatmapCalendar.date(byAdding: .weekOfYear, value: -19, to: heatmapLastMonday)!
+        expect(emptyHeatmap.columns[0][0]?.dayKey == heatmapDayKey(for: heatmapFirstMonday))
+        expect(emptyHeatmap.columns.flatMap { $0 }.compactMap { $0 }.allSatisfy { $0.intensity == 0 })
+        expect(emptyHeatmap.activeDays == 0 && emptyHeatmap.windowTotal == 0)
+        expect(emptyHeatmap.longestStreak == 0 && emptyHeatmap.currentStreak == 0)
+
+        // Quartiles over 1...8 (nearest-rank thresholds p25 = 2, p50 = 4, p75 = 6).
+        var quartileDays: [Int: InputStatisticsDay] = [:]
+        for (offset, total) in [1, 2, 3, 4, 5, 6, 7, 8].enumerated() {
+            let date = heatmapCalendar.date(byAdding: .day, value: offset, to: heatmapDate(forDayKey: 20261124))!
+            let key = heatmapDayKey(for: date)
+            quartileDays[key] = InputStatisticsDay(key: key, typed: total, voice: 0)
+        }
+        let quartileHeatmap = InputStatisticsHeatmap(days: quartileDays, endingOn: heatmapToday, weeks: 4, calendar: heatmapCalendar)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261124) == 1)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261125) == 1)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261126) == 2)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261127) == 2)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261128) == 3)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261129) == 3)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261130) == 4)
+        expect(heatmapIntensity(in: quartileHeatmap, dayKey: 20261201) == 4)
+        expect(quartileHeatmap.activeDays == 8 && quartileHeatmap.windowTotal == 36)
+
+        // Equal non-zero totals share the top intensity; zero stays 0.
+        let equalDays: [Int: InputStatisticsDay] = [
+            20261128: InputStatisticsDay(key: 20261128, typed: 3, voice: 2),
+            20261129: InputStatisticsDay(key: 20261129, typed: 5, voice: 0),
+            20261130: InputStatisticsDay(key: 20261130, typed: 0, voice: 5),
+        ]
+        let equalHeatmap = InputStatisticsHeatmap(days: equalDays, endingOn: heatmapToday, weeks: 2, calendar: heatmapCalendar)
+        expect(heatmapIntensity(in: equalHeatmap, dayKey: 20261128) == 4)
+        expect(heatmapIntensity(in: equalHeatmap, dayKey: 20261129) == 4)
+        expect(heatmapIntensity(in: equalHeatmap, dayKey: 20261130) == 4)
+        expect(heatmapIntensity(in: equalHeatmap, dayKey: 20261127) == 0)
+        expect(heatmapIntensity(in: equalHeatmap, dayKey: 20261201) == 0)
+
+        // Streaks: today is empty, so the current streak counts back through yesterday.
+        var streakDays: [Int: InputStatisticsDay] = [:]
+        for key in [20261120, 20261121, 20261126, 20261127, 20261128, 20261129, 20261130] {
+            streakDays[key] = InputStatisticsDay(key: key, typed: 10, voice: 0)
+        }
+        let gapHeatmap = InputStatisticsHeatmap(days: streakDays, endingOn: heatmapToday, weeks: 4, calendar: heatmapCalendar)
+        expect(gapHeatmap.activeDays == 7 && gapHeatmap.windowTotal == 70)
+        expect(gapHeatmap.currentStreak == 5)
+        expect(gapHeatmap.longestStreak == 5)
+        streakDays[heatmapToday] = InputStatisticsDay(key: heatmapToday, typed: 10, voice: 0)
+        let todayHeatmap = InputStatisticsHeatmap(days: streakDays, endingOn: heatmapToday, weeks: 4, calendar: heatmapCalendar)
+        expect(todayHeatmap.currentStreak == 6)
+        expect(todayHeatmap.longestStreak == 6)
+        expect(todayHeatmap.activeDays == 8)
+
+        // Month labels land on the first column whose Monday-week holds the 1st.
+        // Trailing-edge rule drops column > weeks - 3, so the 12月 label at
+        // column 19 of this 20-week grid (19 > 20 - 3) is excluded.
+        expect(emptyHeatmap.monthLabels.map { "\($0.column):\($0.text)" } == ["1:8月", "6:9月", "10:10月", "14:11月"])
+        for label in emptyHeatmap.monthLabels {
+            let mondayDate = heatmapDate(forDayKey: emptyHeatmap.columns[label.column][0]!.dayKey)
+            var holdsFirst = false
+            for row in 0..<7 {
+                let date = heatmapCalendar.date(byAdding: .day, value: row, to: mondayDate)!
+                let parts = heatmapCalendar.dateComponents([.day, .month], from: date)
+                if parts.day == 1 {
+                    holdsFirst = true
+                    expect("\(parts.month!)月" == label.text)
+                }
+            }
+            expect(holdsFirst)
+        }
+        // Spacing invariants hold on a full-year window too.
+        let wideHeatmap = InputStatisticsHeatmap(days: [:], endingOn: heatmapToday, weeks: 53, calendar: heatmapCalendar)
+        expect(wideHeatmap.columns.count == 53)
+        var previousLabelColumn = -100
+        for label in wideHeatmap.monthLabels {
+            expect(label.column - previousLabelColumn >= 3)
+            previousLabelColumn = label.column
+        }
+        if let first = wideHeatmap.monthLabels.first, first.column == 0 {
+            expect(wideHeatmap.monthLabels[1].column - first.column > 3)
+        }
+        // Trailing-edge rule drops the 12月 label at the last column (52 > 53 - 3),
+        // so 11月 is the last visible label on the full-year window.
+        expect(wideHeatmap.monthLabels.last?.text == "11月")
+        // 21-week grid from the simulator screenshot: the 12月 label at
+        // column 20 (20 > 21 - 3) is dropped while 8月..11月 remain.
+        let edgeHeatmap = InputStatisticsHeatmap(days: [:], endingOn: heatmapToday, weeks: 21, calendar: heatmapCalendar)
+        expect(!edgeHeatmap.monthLabels.contains(where: { $0.text == "12月" }))
+        expect(edgeHeatmap.monthLabels.map { $0.text } == ["8月", "9月", "10月", "11月"])
+
         print("Input statistics boundary validation passed.")
     }
 
