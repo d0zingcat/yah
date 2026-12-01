@@ -1,6 +1,6 @@
 import UIKit
 
-/// Browses and filters the candidates for the active Rime segment.
+/// Browses and filters candidates for the active composition.
 final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     private let lengths = UISegmentedControl(items: ["全部", "1 字", "2 字", "3 字", "4 字以上"])
     private let words: UICollectionView

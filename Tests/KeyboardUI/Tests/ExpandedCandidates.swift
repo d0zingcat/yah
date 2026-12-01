@@ -55,6 +55,37 @@ final class ExpandedCandidates: KeyboardUITest {
         XCTAssertEqual(field.value as? String, expected)
     }
 
+    func testFilterAndSelectMixedCandidate() {
+        type("woyongchatg")
+        XCTAssertTrue(host.buttons["我用ChatGPT"].firstMatch.waitForExistence(timeout: 5))
+        tap("展开候选")
+        tap("4 字以上")
+        let mixed = entries.matching(NSPredicate(format: "label == %@", "我用ChatGPT")).firstMatch
+        XCTAssertTrue(mixed.waitForExistence(timeout: 5), host.debugDescription)
+        mixed.tap()
+        XCTAssertEqual(field.value as? String, "我用ChatGPT")
+        XCTAssertTrue(host.buttons["n"].isHittable)
+    }
+
+    func testSelectNativeCandidateAfterMixedCandidate() {
+        type("woyongchatg")
+        XCTAssertTrue(host.buttons["我用ChatGPT"].firstMatch.waitForExistence(timeout: 5))
+        tap("展开候选")
+        let mixed = entries.matching(NSPredicate(format: "label == %@", "我用ChatGPT")).firstMatch
+        XCTAssertTrue(mixed.waitForExistence(timeout: 5), host.debugDescription)
+        let visible = entries.allElementsBoundByIndex
+        guard let index = visible.firstIndex(where: { $0.label == "我用ChatGPT" }),
+              index + 1 < visible.count else {
+            XCTFail("Expected a native candidate after the mixed candidate")
+            return
+        }
+        let word = visible[index + 1]
+        let expected = word.label
+        word.tap()
+        let selectedSegment = host.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", expected)).firstMatch
+        XCTAssertTrue((field.value as? String) == expected || selectedSegment.exists, host.debugDescription)
+    }
+
     func testSwipeCandidateStripAndSelectLaterWord() {
         let initialText = field.value as? String
         type("shi")
