@@ -77,10 +77,69 @@ enum InputStatisticsValidation {
         storedDays = try shared.days()
         expect(storedDays[20261130]?.total == 5)
 
+        try local.recordSource(day: 20261204, typed: 1, voice: 2)
+        try local.recordSource(day: 20261205, typed: 3, voice: 4)
+        let multiDayBatch = try local.pendingRecords()
+        try local.recordSource(day: 20261204, typed: 0, voice: 0)
+        let multiDayMerged = try shared.merge(multiDayBatch, sourceID: sourceID)
+        try local.clearPending(multiDayMerged)
+        let newerVersion = try local.pendingRecords()
+        expect(newerVersion.count == 1 && newerVersion[0].day == 20261204)
+        expect(newerVersion[0].version == 2 && newerVersion[0].typed == 1 && newerVersion[0].voice == 2)
+        merged = try shared.merge(newerVersion, sourceID: sourceID)
+        try local.clearPending(merged)
+        storedDays = try shared.days()
+        expect(storedDays[20261204]?.total == 3 && storedDays[20261205]?.total == 7)
+
+        let overlappingLocal = try StatisticsDatabase(url: folder.appendingPathComponent("local.sqlite"), isShared: false)
+        let overlappingShared = try StatisticsDatabase(url: folder.appendingPathComponent("shared.sqlite"), isShared: true)
+        try validateStaleClear(local: local, otherLocal: overlappingLocal, shared: shared,
+                               otherShared: overlappingShared, sourceID: sourceID,
+                               day: 20261201, typed: 4, voice: 0)
+        try validateStaleClear(local: local, otherLocal: overlappingLocal, shared: shared,
+                               otherShared: overlappingShared, sourceID: sourceID,
+                               day: 20261202, typed: 0, voice: 5)
+        try validateStaleClear(local: local, otherLocal: overlappingLocal, shared: shared,
+                               otherShared: overlappingShared, sourceID: sourceID,
+                               day: 20261203, typed: 4, voice: 5)
+
         print("Input statistics boundary validation passed.")
     }
 
-    private static func expect(_ condition: @autoclosure () -> Bool) {
-        guard condition() else { fatalError("Input statistics boundary validation failed.") }
+    private static func validateStaleClear(
+        local: StatisticsDatabase, otherLocal: StatisticsDatabase,
+        shared: StatisticsDatabase, otherShared: StatisticsDatabase,
+        sourceID: String, day: Int, typed: Int, voice: Int
+    ) throws {
+        try local.recordSource(day: day, typed: 2, voice: 3)
+        let first = try local.pendingRecords()
+        let stale = try otherLocal.pendingRecords()
+        expect(first.count == 1 && stale.count == 1)
+        expect(first[0].version == 1 && stale[0].version == 1)
+
+        let firstMerged = try shared.merge(first, sourceID: sourceID)
+        let staleMerged = try otherShared.merge(stale, sourceID: sourceID)
+        try local.clearPending(firstMerged)
+        try otherLocal.recordSource(day: day, typed: typed, voice: voice)
+        let replacement = try local.pendingRecords()
+        expect(replacement.count == 1 && replacement[0].version == stale[0].version)
+        try otherLocal.clearPending(staleMerged)
+
+        let pending = try local.pendingRecords()
+        expect(pending.count == 1 && pending[0].day == day)
+        expect(pending[0].typed == 2 + typed && pending[0].voice == 3 + voice)
+        let latestMerged = try shared.merge(pending, sourceID: sourceID)
+        _ = try otherShared.merge(pending, sourceID: sourceID)
+        _ = try otherShared.merge(stale, sourceID: sourceID)
+        try local.clearPending(latestMerged)
+        try otherLocal.clearPending(staleMerged)
+        let remaining = try local.pendingRecords()
+        expect(remaining.isEmpty)
+        let result = try shared.days()[day]
+        expect(result?.typed == 2 + typed && result?.voice == 3 + voice)
+    }
+
+    private static func expect(_ condition: @autoclosure () -> Bool, line: UInt = #line) {
+        guard condition() else { fatalError("Input statistics validation failed at line \(line).") }
     }
 }
