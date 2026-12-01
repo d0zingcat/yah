@@ -66,7 +66,6 @@ final class KeyboardController: UIInputViewController {
     private var voiceMessage: (text: String, document: UUID?, until: Date)?
     private var singleSource: (document: UUID, since: Date)?
     private var standbyLaunch: (id: UUID, expires: Date)?
-    private var autoStartedVoice: (recording: UUID, startedAt: Date)?
     private var lastDeliveryLookup: (document: UUID, latest: UUID?)?
     private var resultWaitBegan: Date?
     private let voiceStatus = UILabel()
@@ -173,18 +172,23 @@ final class KeyboardController: UIInputViewController {
         if let standby {
             let age = String(format: "%.2f", Date().timeIntervalSince(standby.updated))
             VoiceDebugLog.info("KB", "mic tap -> standby active (hbAge=\(age)s), requesting start")
-            _ = startStandbyDictation(in: standby, document: document)
+            if startStandbyDictation(in: standby, document: document),
+               let armed = VoiceHandoff.pendingArmedStart(for: standby),
+               VoiceHandoff.consumeArmedStart(armed.launchID, in: standby) != nil {
+                VoiceDelivery.clearArmedOrigin(armed.launchID)
+            }
             return nil
         }
         VoiceDebugLog.info("KB", "mic tap -> no standby, launching host app (hint=\(hostBundleIDHint() ?? "nil"))")
         let launchID = UUID()
         do {
+            try VoiceDelivery.saveArmedOrigin(launchID: launchID, document: document)
             try VoiceHandoff.rememberStandbyLaunch(id: launchID)
         } catch {
+            VoiceDelivery.clearArmedOrigin(launchID)
             reportVoice("无法准备语音待机，请重试。", in: document)
             return nil
         }
-        VoiceDelivery.saveArmedOrigin(launchID: launchID, document: document)
         standbyLaunch = (launchID, now.addingTimeInterval(30))
         singleSource = (document, now)
         scheduleVoiceLaunchCheck()
@@ -589,23 +593,15 @@ final class KeyboardController: UIInputViewController {
 
     private func maybeAutoStartArmedVoice(in standby: VoiceHandoff.Standby) {
         guard hasFullAccess, isKeyboardVisible, viewIfLoaded?.window != nil,
+              textDocumentProxy.isSecureTextEntry != true,
               let document = currentDocumentID,
-              let armed = VoiceHandoff.pendingArmedStart(for: standby) else { return }
-        if let local = VoiceDelivery.armedOrigin(for: armed.launchID) {
-            let matchesDocument = local.document == document || local.document == nil
-            let recentReturn = Date().timeIntervalSince(armed.readyAt) < 30
-            guard matchesDocument || recentReturn else { return }
-        } else {
-            guard Date().timeIntervalSince(armed.readyAt) < 30 else { return }
-        }
+              let armed = VoiceHandoff.pendingArmedStart(for: standby),
+              VoiceDelivery.armedOrigin(for: armed.launchID)?.document == document else { return }
         guard VoiceHandoff.consumeArmedStart(armed.launchID, in: standby) != nil else { return }
         VoiceDelivery.clearArmedOrigin(armed.launchID)
         if standbyLaunch?.id == armed.launchID { standbyLaunch = nil }
         singleSource = nil
-        if startStandbyDictation(in: standby, document: document, refreshUI: false),
-           let starting = startingVoice {
-            autoStartedVoice = (starting.recording, Date())
-        }
+        _ = startStandbyDictation(in: standby, document: document, refreshUI: false)
     }
 
     private func updateVoiceHandoff() {
@@ -624,28 +620,6 @@ final class KeyboardController: UIInputViewController {
             _ = notify_post(session.cancelSignal)
         }
         let visibleSession = cancelledSession ? nil : session
-
-        if let auto = autoStartedVoice {
-            let stillActive = visibleSession?.id == auto.recording
-                || startingVoice?.recording == auto.recording
-                || waitingForVoice?.recording == auto.recording
-            if !stillActive || now.timeIntervalSince(auto.startedAt) > 10 {
-                autoStartedVoice = nil
-            } else if let document {
-                let needsRebind = (startingVoice?.recording == auto.recording && startingVoice?.document != document)
-                    || (visibleSession?.id == auto.recording && VoiceDelivery.origin(for: auto.recording) != document)
-                    || (waitingForVoice?.recording == auto.recording && waitingForVoice?.document != document)
-                if needsRebind {
-                    _ = VoiceDelivery.rebind(auto.recording, to: document)
-                    if let starting = startingVoice, starting.recording == auto.recording {
-                        startingVoice = (auto.recording, document, starting.expires)
-                    }
-                    if let waiting = waitingForVoice, waiting.recording == auto.recording {
-                        waitingForVoice = (auto.recording, document)
-                    }
-                }
-            }
-        }
 
         if let retry = retryingVoice {
             if (visibleSession?.id == retry.recording && visibleSession?.transcribing == true) || pending?.recordingID == retry.recording {
@@ -2856,18 +2830,15 @@ private enum VoiceDelivery {
         let expires: Date
     }
 
-    static func saveArmedOrigin(launchID: UUID, document: UUID?, lifetime: TimeInterval = 90) {
-        guard let url = directory?.appendingPathComponent("armed-origin.json") else { return }
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    static func saveArmedOrigin(launchID: UUID, document: UUID, lifetime: TimeInterval = 90) throws {
+        guard let url = file("armed-origin-", launchID) else { throw CocoaError(.fileWriteNoPermission) }
         let now = Date()
         let origin = ArmedOrigin(launchID: launchID, document: document, issued: now, expires: now.addingTimeInterval(lifetime))
-        if let data = try? JSONEncoder().encode(origin) {
-            try? data.write(to: url, options: .atomic)
-        }
+        try JSONEncoder().encode(origin).write(to: url, options: .atomic)
     }
 
     static func armedOrigin(for launchID: UUID) -> ArmedOrigin? {
-        guard let url = directory?.appendingPathComponent("armed-origin.json"),
+        guard let url = file("armed-origin-", launchID),
               let data = try? Data(contentsOf: url),
               let origin = try? JSONDecoder().decode(ArmedOrigin.self, from: data),
               origin.launchID == launchID, origin.expires > Date() else { return nil }
@@ -2875,10 +2846,7 @@ private enum VoiceDelivery {
     }
 
     static func clearArmedOrigin(_ launchID: UUID) {
-        guard let url = directory?.appendingPathComponent("armed-origin.json"),
-              let data = try? Data(contentsOf: url),
-              let origin = try? JSONDecoder().decode(ArmedOrigin.self, from: data),
-              origin.launchID == launchID else { return }
+        guard let url = file("armed-origin-", launchID) else { return }
         try? FileManager.default.removeItem(at: url)
     }
 
