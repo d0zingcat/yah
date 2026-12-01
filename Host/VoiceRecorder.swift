@@ -439,6 +439,18 @@ final class VoiceRecorder: NSObject {
         }
     }
 
+    private func pauseStandbyCaptureEngine() {
+        if let engine, engine.isRunning {
+            engine.pause()
+        }
+        let playing = keepAlivePlayer?.isPlaying ?? false
+        if playing {
+            VoiceDebugLog.info("Recorder", "pauseStandbyCaptureEngine done; keepAlive playing=true")
+        } else {
+            VoiceDebugLog.warning("Recorder", "pauseStandbyCaptureEngine done; keepAlive playing=false")
+        }
+    }
+
     private func stopStandbyCaptureEngine() {
         if let observer = configurationObserver { NotificationCenter.default.removeObserver(observer) }
         configurationObserver = nil
@@ -584,7 +596,17 @@ final class VoiceRecorder: NSObject {
             throw VoiceRecorderError.recordingUnavailable
         }
         let activeCapture: StandbyCapture
-        if let existing = capture, engine?.isRunning == true {
+        if let existing = capture, let engine {
+            if !engine.isRunning {
+                do {
+                    try engine.start()
+                    VoiceDebugLog.info("Recorder", "resumed paused engine.start() succeeded")
+                } catch {
+                    let ns = error as NSError
+                    VoiceDebugLog.error("Recorder", "resumed paused engine.start() failed: \(ns.domain) code=\(ns.code) \(ns.localizedDescription)")
+                    throw VoiceRecorderError.recordingUnavailable
+                }
+            }
             activeCapture = existing
         } else {
             stopStandbyCaptureEngine()
@@ -646,7 +668,7 @@ final class VoiceRecorder: NSObject {
         if let capture {
             let result = capture.end(keeping: true)
             let keepAliveReady = standbyToken == nil || (try? ensureKeepAlivePlayer()) != nil
-            stopStandbyCaptureEngine()
+            pauseStandbyCaptureEngine()
             if standbyToken != nil, keepAlivePlayer?.isPlaying != true {
                 _ = try? ensureKeepAlivePlayer()
             }
@@ -668,7 +690,10 @@ final class VoiceRecorder: NSObject {
         if let capture {
             _ = capture.end(keeping: false)
             let keepAliveReady = standbyToken == nil || (try? ensureKeepAlivePlayer()) != nil
-            stopStandbyCaptureEngine()
+            pauseStandbyCaptureEngine()
+            if standbyToken != nil, keepAlivePlayer?.isPlaying != true {
+                _ = try? ensureKeepAlivePlayer()
+            }
             if !keepAliveReady {
                 endStandby(keeping: false)
             }
