@@ -1900,9 +1900,16 @@ final class KeyboardController: UIInputViewController {
         let corrections = correctionButtons(excluding: firstPage)
         for (i, word) in firstPage.enumerated() {
             let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate
-            suggestions.addArrangedSubview(button(word, style: style) { keyboard in
+            let choice = button(word, style: style) { keyboard in
                 if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
-            })
+            }
+            if i == 0 {
+                choice.accessibilityLabel = "首选候选，\(word)"
+                choice.accessibilityIdentifier = "candidate-strip-preferred-word:\(word)"
+            } else {
+                choice.accessibilityIdentifier = "candidate-strip-first-page-word:\(i):\(word)"
+            }
+            suggestions.addArrangedSubview(choice)
             if i == 0 { corrections.forEach { suggestions.addArrangedSubview($0) } }
         }
         for (index, word) in following where !corrections.contains(where: { $0.configuration?.title == word }) {
