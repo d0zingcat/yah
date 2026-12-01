@@ -483,11 +483,14 @@ private struct VoiceSetupView: View {
                     refreshStandbyDeadline()
                 }
             }
-            .onDisappear { if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() } }
+            .onDisappear {
+                dismissStandbyReturn()
+                if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() }
+            }
             .onChange(of: scenePhase) { value in
                 VoiceDebugLog.debug("Host", "scenePhase -> \(value)")
                 if value == .background {
-                    handoffOverlay = nil
+                    dismissStandbyReturn()
                     if enablingStandby { endStandby() }
                     if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() }
                 }
@@ -523,9 +526,7 @@ private struct VoiceSetupView: View {
                     state: handoffOverlay,
                     standbyMinutes: standbyMinutes,
                     onStayInApp: {
-                        returnTask?.cancel()
-                        returnTask = nil
-                        self.handoffOverlay = nil
+                        dismissStandbyReturn()
                         VoiceHandoff.clearArmedStart(sessionID: standby.session?.id)
                     },
                     onEndStandby: { endStandby() }
@@ -606,7 +607,7 @@ private struct VoiceSetupView: View {
                 guard let expires = recorder.standbyDeadline, scenePhase != .background,
                       UIApplication.shared.isProtectedDataAvailable else { throw CancellationError() }
                 recorder.standbyDidEnd = {
-                    handoffOverlay = nil
+                    dismissStandbyReturn()
                     VoiceHandoff.clearArmedStart()
                     standby.finish()
                 }
@@ -641,10 +642,18 @@ private struct VoiceSetupView: View {
     }
 
     private func armStandbyReturn(launchID: UUID, sessionID: UUID, expires: Date) {
-        try? VoiceHandoff.publishArmedStart(launchID: launchID, sessionID: sessionID)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        returnTask?.cancel()
+        dismissStandbyReturn()
         let hint = returnHints.removeValue(forKey: launchID)
+        do {
+            try VoiceHandoff.publishArmedStart(launchID: launchID, sessionID: sessionID)
+        } catch {
+            VoiceHandoff.clearArmedStart(sessionID: sessionID)
+            VoiceDebugLog.warning("Host", "could not arm first recording: \(error.localizedDescription)")
+            handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: false)
+            show("语音待机已开启。返回原输入框后请点麦克风。", succeeded: true)
+            return
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
         let hasKnownScheme = hint.flatMap(KnownAppSchemes.url(for:)) != nil
         if autoReturnToHostApp {
             handoffOverlay = .returning(launchID: launchID, expires: expires)
@@ -661,19 +670,25 @@ private struct VoiceSetupView: View {
                 guard !Task.isCancelled else { return }
                 if outcome != .opened {
                     withAnimation(.easeInOut(duration: 0.2)) {
-                        handoffOverlay = .ready(launchID: launchID, expires: expires)
+                        handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: true)
                     }
                 }
             }
         } else {
-            handoffOverlay = .ready(launchID: launchID, expires: expires)
+            handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: true)
         }
         show("语音待机已开启。返回原输入框后将自动开始识别。", succeeded: true)
     }
 
+    private func dismissStandbyReturn() {
+        returnTask?.cancel()
+        returnTask = nil
+        handoffOverlay = nil
+    }
+
     private func endStandby() {
         enableTask?.cancel()
-        handoffOverlay = nil
+        dismissStandbyReturn()
         VoiceHandoff.clearArmedStart()
         recorder.disableStandby()
         standby.finish()
@@ -1063,7 +1078,7 @@ private struct StandbyHandoffOverlay: View {
     enum State: Equatable {
         case arming(UUID)
         case returning(launchID: UUID, expires: Date)
-        case ready(launchID: UUID, expires: Date)
+        case ready(launchID: UUID, expires: Date, autoStarts: Bool)
     }
 
     var body: some View {
@@ -1112,13 +1127,14 @@ private struct StandbyHandoffOverlay: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
-                case .ready(_, let expires):
+                case .ready(_, let expires, let autoStarts):
                     VStack(spacing: 16) {
                         micBadge
                         Text(standbyMinutes == 0 ? "单次语音已准备" : "\(standbyMinutes) 分钟语音待机已开启")
                             .font(.title2.weight(.bold))
                             .accessibilityIdentifier("standby-ready-title")
-                        Text("返回原输入框后将自动开始语音识别并上屏")
+                        Text(autoStarts ? "回到原输入框后自动开始录音。若未开始，请点麦克风。"
+                                        : "回到原输入框后，请点麦克风开始录音。")
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
