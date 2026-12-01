@@ -74,9 +74,9 @@ struct PersonalLexicon {
             for line in lines[lines.index(after: opening)..<closing] {
                 let property = line.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
                 if property.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+                if line.first?.isWhitespace == true { continue }
                 let keyValue = property.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
                 guard keyValue.count == 2 else {
-                    if line.first?.isWhitespace == true { continue }
                     throw ImportError.dictionaryHeader
                 }
                 let key = keyValue[0].trimmingCharacters(in: .whitespaces)

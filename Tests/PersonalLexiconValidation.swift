@@ -36,6 +36,12 @@ enum PersonalLexiconValidation {
         try expect(PersonalLexicon.parse(Data(dictionary.utf8), rimeDictionary: true) == expected)
         let implicitColumns = "---\nname: test\nsort: by_weight\n...\n你好\tni hao\t10\n绿\tlv\n"
         try expect(PersonalLexicon.parse(Data(implicitColumns.utf8), rimeDictionary: true) == expected)
+        let nestedEncoder = "---\nname: wubi\nversion: \"1.0\"\nsort: by_weight\nencoder:\n  rules:\n    - length_equal: 2\n      formula: \"AaAbBaBb\"\n...\n工\ta\t10\n"
+        try expect(PersonalLexicon.parse(Data(nestedEncoder.utf8), rimeDictionary: true)
+            == [PersonalLexicon.Entry(phrase: "工", code: "a", weight: 10)])
+        let nestedListColon = "---\nname: test\nencoder:\n  exclude_patterns:\n    - '^z.*$'\n  rules:\n    - length_in_range: [3, 10]\n...\n词条\tci\n"
+        try expect(PersonalLexicon.parse(Data(nestedListColon.utf8), rimeDictionary: true)
+            == [PersonalLexicon.Entry(phrase: "词条", code: "ci", weight: 0)])
         let twoColumns = "---\ncolumns: [text, code]\n...\n绿\tlv\n"
         try expect(PersonalLexicon.parse(Data(twoColumns.utf8), rimeDictionary: true) == [expected[1]])
         let bundled = try Data(contentsOf: URL(fileURLWithPath: "Shared/RimeData/yah.dict.yaml"))
