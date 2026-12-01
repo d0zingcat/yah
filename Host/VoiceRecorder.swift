@@ -742,7 +742,10 @@ final class VoiceRecorder: NSObject {
 
     func start() async throws {
         try Task.checkCancellation()
-        guard recorder == nil, pendingStart == nil, pendingStandby == nil else { throw VoiceRecorderError.recordingUnavailable }
+        let allowStandbyRecorder = standbyToken != nil && activeStrategy == .recorderPause
+        guard (recorder == nil || allowStandbyRecorder), pendingStart == nil, pendingStandby == nil else {
+            throw VoiceRecorderError.recordingUnavailable
+        }
         let url = Self.newFile
         if standbyToken != nil {
             do {
