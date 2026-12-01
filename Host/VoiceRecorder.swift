@@ -390,7 +390,15 @@ final class VoiceRecorder: NSObject {
         appendLE(bitsPerSample)
         data.append(contentsOf: "data".utf8)
         appendLE(dataSize)
-        data.append(Data(count: Int(dataSize)))
+        // 1 LSB (-90 dBFS) alternating noise: completely inaudible, prevents iOS mediaserverd from optimizing away all-zero silence.
+        var samples = Data(count: Int(dataSize))
+        samples.withUnsafeMutableBytes { raw in
+            let ptr = raw.bindMemory(to: Int16.self)
+            for i in 0..<ptr.count {
+                ptr[i] = (i & 1) == 0 ? 1 : -1
+            }
+        }
+        data.append(samples)
         return data
     }()
 
@@ -419,9 +427,14 @@ final class VoiceRecorder: NSObject {
                 keepAlivePlayer = player
             }
             if !player.isPlaying {
-                guard player.play() else { throw VoiceRecorderError.recordingUnavailable }
+                guard player.play() else {
+                    VoiceDebugLog.error("Recorder", "keepAlivePlayer.play() returned false")
+                    throw VoiceRecorderError.recordingUnavailable
+                }
             }
+            VoiceDebugLog.debug("Recorder", "keepAlivePlayer playing=\(player.isPlaying) vol=\(player.volume)")
         } catch {
+            VoiceDebugLog.error("Recorder", "ensureKeepAlivePlayer error: \(error)")
             throw VoiceRecorderError.recordingUnavailable
         }
     }
@@ -435,6 +448,12 @@ final class VoiceRecorder: NSObject {
         }
         self.engine = nil
         self.capture = nil
+        let playing = keepAlivePlayer?.isPlaying ?? false
+        if playing {
+            VoiceDebugLog.info("Recorder", "stopStandbyCaptureEngine done; keepAlive playing=true")
+        } else {
+            VoiceDebugLog.warning("Recorder", "stopStandbyCaptureEngine done; keepAlive playing=false")
+        }
     }
 
     private func startStandbyEngine(remaining: TimeInterval) throws -> StandbyCapture {
@@ -464,10 +483,13 @@ final class VoiceRecorder: NSObject {
         }
         do { try engine.start() }
         catch {
+            let ns = error as NSError
+            VoiceDebugLog.error("Recorder", "engine.start() failed: \(ns.domain) code=\(ns.code) \(ns.localizedDescription)")
             input.removeTap(onBus: 0)
             engine.reset()
             throw VoiceRecorderError.recordingUnavailable
         }
+        VoiceDebugLog.info("Recorder", "engine.start() succeeded; sampleRate=\(format.sampleRate)")
         self.engine = engine
         self.capture = capture
         configurationObserver = NotificationCenter.default.addObserver(
@@ -625,6 +647,9 @@ final class VoiceRecorder: NSObject {
             let result = capture.end(keeping: true)
             let keepAliveReady = standbyToken == nil || (try? ensureKeepAlivePlayer()) != nil
             stopStandbyCaptureEngine()
+            if standbyToken != nil, keepAlivePlayer?.isPlaying != true {
+                _ = try? ensureKeepAlivePlayer()
+            }
             if !keepAliveReady {
                 endStandby(keeping: false)
             }
