@@ -184,16 +184,43 @@ final class Composition {
     }
 
     func expandedChoices(startingAt start: Int, limit: Int) -> [String] {
-        let native = nativeChoices(startingAt: start, limit: limit)
-        guard let promotion, start >= 0, start <= promotion.index else { return native }
-        return native.enumerated().map { offset, text in
-            let displayed = start + offset
-            return displayed <= promotion.index ? promotion.choices[engineIndex(for: displayed)] : text
+        guard start >= 0, limit > 0 else { return [] }
+        let choices = session?.choices ?? []
+        let mixed = mixedCandidate(for: spelling, choices: choices)
+        let insertion = mixed.map { min($0.index, max(choices.count, 1)) }
+        let includesMixed = insertion.map { $0 >= start && $0 - start < limit } ?? false
+        let nativeStart = start - ((insertion.map { start > $0 } ?? false) ? 1 : 0)
+        let nativeLimit = limit - (includesMixed ? 1 : 0)
+        let native: [String]
+        if choices.isEmpty, mixed != nil {
+            native = nativeStart == 0 && nativeLimit > 0 ? [displaySpelling] : []
+        } else {
+            native = nativeChoices(startingAt: nativeStart, limit: nativeLimit)
         }
+        var result = native.enumerated().map { offset, text in
+            let displayed = nativeStart + offset
+            guard let promotion, displayed <= promotion.index else { return text }
+            return promotion.choices[engineIndex(for: displayed)]
+        }
+        if includesMixed, let mixed, let insertion, insertion - start <= result.count {
+            result.insert(mixed.word, at: insertion - start)
+        }
+        return result
     }
 
     func selectExpanded(at index: Int) -> String? {
-        selectNative(at: engineIndex(for: index))
+        let choices = session?.choices ?? []
+        var native = index
+        if let mixed = mixedCandidate(for: spelling, choices: choices) {
+            if choices.isEmpty { return select(index) }
+            let insertion = min(mixed.index, max(choices.count, 1))
+            if index == insertion {
+                clear()
+                return mixed.word
+            }
+            if index > insertion { native -= 1 }
+        }
+        return selectNative(at: engineIndex(for: native))
     }
 
     func selectNative(at index: Int) -> String? {
