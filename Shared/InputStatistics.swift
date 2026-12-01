@@ -319,13 +319,22 @@ final class StatisticsDatabase {
     func clearPending(_ records: [PendingRecord]) throws {
         guard !records.isEmpty else { return }
         try transaction {
-            let statement = try prepare("DELETE FROM pending WHERE day = ? AND version = ?")
+            let statement = try prepare("""
+                DELETE FROM pending
+                WHERE day = ? AND version = ?
+                  AND EXISTS (
+                    SELECT 1 FROM days
+                    WHERE days.day = pending.day AND days.typed = ? AND days.voice = ?
+                  )
+                """)
             defer { sqlite3_finalize(statement) }
             for record in records {
                 sqlite3_reset(statement)
                 sqlite3_clear_bindings(statement)
                 sqlite3_bind_int64(statement, 1, sqlite3_int64(record.day))
                 sqlite3_bind_int64(statement, 2, sqlite3_int64(record.version))
+                sqlite3_bind_int64(statement, 3, sqlite3_int64(record.typed))
+                sqlite3_bind_int64(statement, 4, sqlite3_int64(record.voice))
                 try stepDone(statement)
             }
         }
