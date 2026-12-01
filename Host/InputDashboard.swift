@@ -537,15 +537,31 @@ private struct InputHeatmapCard: View {
     let onSelectDay: (Int) -> Void
 
     @State private var selectedDay: Int?
-    @State private var gridWeeks: Int = Self.weeks(
-        forWidth: min(UIScreen.main.bounds.width, 620) - 40 - 36
+    @State private var layout: HeatmapLayout = .make(
+        width: min(UIScreen.main.bounds.width, 620) - 40 - 36
     )
 
-    private static let cell: CGFloat = 12
-    private static let spacing: CGFloat = 3
-    private static let weekdayWidth: CGFloat = 14
+    private static let targetCell: CGFloat = 16
+    private static let spacing: CGFloat = 4
+    private static let weekdayWidth: CGFloat = 16
     private static let monthRowHeight: CGFloat = 15
-    private static let gridHeight: CGFloat = monthRowHeight + 6 + cell * 7 + spacing * 6
+
+    private struct HeatmapLayout {
+        let weeks: Int
+        let cell: CGFloat
+
+        static func make(width w: CGFloat) -> HeatmapLayout {
+            let raw = Int(floor((w - InputHeatmapCard.weekdayWidth + InputHeatmapCard.spacing) / (InputHeatmapCard.targetCell + InputHeatmapCard.spacing)))
+            let weeks = max(8, min(53, raw))
+            let rawCell = (w - InputHeatmapCard.weekdayWidth - InputHeatmapCard.spacing * CGFloat(weeks)) / CGFloat(weeks)
+            let cell = floor(rawCell * 2) / 2
+            return HeatmapLayout(weeks: weeks, cell: cell)
+        }
+    }
+
+    private var gridHeight: CGFloat {
+        Self.monthRowHeight + 6 + 7 * layout.cell + 6 * Self.spacing
+    }
 
     private static var heatmapCalendar: Calendar {
         var calendar = Calendar(identifier: .gregorian)
@@ -553,11 +569,6 @@ private struct InputHeatmapCard: View {
         calendar.firstWeekday = 2
         calendar.minimumDaysInFirstWeek = 4
         return calendar
-    }
-
-    private static func weeks(forWidth width: CGFloat) -> Int {
-        let raw = Int(floor((width - weekdayWidth + spacing) / (cell + spacing)))
-        return max(12, min(53, raw))
     }
 
     private static func color(for intensity: Int) -> Color {
@@ -576,7 +587,7 @@ private struct InputHeatmapCard: View {
         InputStatisticsHeatmap(
             days: snapshot.days,
             endingOn: today,
-            weeks: gridWeeks,
+            weeks: layout.weeks,
             calendar: Self.heatmapCalendar
         )
     }
@@ -585,7 +596,7 @@ private struct InputHeatmapCard: View {
         let heatmap = self.heatmap
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("近 \(gridWeeks) 周")
+                Text("近 \(layout.weeks) 周")
                     .font(.system(.caption))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -600,13 +611,13 @@ private struct InputHeatmapCard: View {
                     heatmapGrid(heatmap: heatmap)
                 }
                 .onAppear {
-                    gridWeeks = Self.weeks(forWidth: geometry.size.width)
+                    layout = HeatmapLayout.make(width: geometry.size.width)
                 }
                 .onChange(of: geometry.size.width) { width in
-                    gridWeeks = Self.weeks(forWidth: width)
+                    layout = HeatmapLayout.make(width: width)
                 }
             }
-            .frame(height: Self.gridHeight)
+            .frame(height: gridHeight)
 
             if let selectedDay {
                 selectedDayLine(dayKey: selectedDay)
@@ -623,7 +634,7 @@ private struct InputHeatmapCard: View {
         .padding(18)
         .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("写作频率，近\(gridWeeks)周，\(heatmap.activeDays)天有输入")
+        .accessibilityLabel("写作频率，近\(layout.weeks)周，\(heatmap.activeDays)天有输入")
     }
 
     private func monthLabelsRow(heatmap: InputStatisticsHeatmap) -> some View {
@@ -635,7 +646,7 @@ private struct InputHeatmapCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .fixedSize()
-                    .offset(x: Self.weekdayWidth + Self.spacing + CGFloat(label.column) * (Self.cell + Self.spacing))
+                    .offset(x: Self.weekdayWidth + Self.spacing + CGFloat(label.column) * (layout.cell + Self.spacing))
             }
         }
         .frame(height: Self.monthRowHeight)
@@ -654,7 +665,7 @@ private struct InputHeatmapCard: View {
                         weekdayText("五")
                     } else {
                         Color.clear
-                            .frame(width: Self.weekdayWidth, height: Self.cell)
+                            .frame(width: Self.weekdayWidth, height: layout.cell)
                     }
                 }
             }
@@ -665,7 +676,6 @@ private struct InputHeatmapCard: View {
                     }
                 }
             }
-            Spacer(minLength: 0)
         }
         .accessibilityElement(children: .contain)
     }
@@ -674,7 +684,7 @@ private struct InputHeatmapCard: View {
         Text(text)
             .font(.system(.caption2))
             .foregroundStyle(.tertiary)
-            .frame(width: Self.weekdayWidth, height: Self.cell)
+            .frame(width: Self.weekdayWidth, height: layout.cell)
     }
 
     @ViewBuilder
@@ -686,15 +696,15 @@ private struct InputHeatmapCard: View {
                 selectedDay = cell.dayKey
                 onSelectDay(cell.dayKey)
             } label: {
-                RoundedRectangle(cornerRadius: 2.5)
+                RoundedRectangle(cornerRadius: layout.cell * 0.22)
                     .fill(Self.color(for: cell.intensity))
-                    .frame(width: Self.cell, height: Self.cell)
+                    .frame(width: layout.cell, height: layout.cell)
                     .overlay {
                         if isSelected {
-                            RoundedRectangle(cornerRadius: 2.5)
-                                .stroke(.primary, lineWidth: 1.5)
+                            RoundedRectangle(cornerRadius: layout.cell * 0.22)
+                                .stroke(.primary, lineWidth: 2)
                         } else if isToday {
-                            RoundedRectangle(cornerRadius: 2.5)
+                            RoundedRectangle(cornerRadius: layout.cell * 0.22)
                                 .stroke(.primary.opacity(0.35), lineWidth: 1)
                         }
                     }
@@ -704,7 +714,7 @@ private struct InputHeatmapCard: View {
             .accessibilityLabel("\(cell.dayKey / 100 % 100)月\(cell.dayKey % 100)日，\(cell.total.formatted()) 字")
         } else {
             Color.clear
-                .frame(width: Self.cell, height: Self.cell)
+                .frame(width: layout.cell, height: layout.cell)
         }
     }
 
@@ -724,9 +734,9 @@ private struct InputHeatmapCard: View {
                 .font(.system(.caption2))
                 .foregroundStyle(.tertiary)
             ForEach(0..<5, id: \.self) { level in
-                RoundedRectangle(cornerRadius: 2)
+                RoundedRectangle(cornerRadius: 2.6)
                     .fill(Self.color(for: level))
-                    .frame(width: 10, height: 10)
+                    .frame(width: 12, height: 12)
             }
             Text("多")
                 .font(.system(.caption2))
