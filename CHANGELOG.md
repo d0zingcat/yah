@@ -2,6 +2,10 @@
 
 记录 YaH iOS 的 TestFlight 构建，日期按 UTC+8 计算。版本号后括号内为构建号。Build 1–25 使用旧应用 `local.yah.ios`，Build 26 起使用 `dev.d0zingcat.yah`。
 
+## Unreleased
+
+- 写作频率热力图的方格放大并铺满卡片宽度，更易查看和点按。
+
 ## 2026-12-01
 
 ### 0.1 (51)
