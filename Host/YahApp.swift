@@ -634,13 +634,25 @@ private struct VoiceSetupView: View {
     private func armStandbyReturn(launchID: UUID, sessionID: UUID, expires: Date) {
         try? VoiceHandoff.publishArmedStart(launchID: launchID, sessionID: sessionID)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        handoffOverlay = .ready(launchID: launchID, expires: expires)
         returnTask?.cancel()
         let hint = returnHints.removeValue(forKey: launchID)
-        returnTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard !Task.isCancelled else { return }
-            _ = await HostReturn.shared.returnToHost(hint: hint)
+        let hasKnownScheme = hint.flatMap(KnownAppSchemes.url(for:)) != nil
+        if autoReturnToHostApp {
+            handoffOverlay = .returning(launchID: launchID, expires: expires)
+            let delayNanoseconds: UInt64 = hasKnownScheme ? 120_000_000 : 150_000_000
+            returnTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: delayNanoseconds)
+                guard !Task.isCancelled else { return }
+                let outcome = await HostReturn.shared.returnToHost(hint: hint)
+                guard !Task.isCancelled else { return }
+                if outcome != .opened {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        handoffOverlay = .ready(launchID: launchID, expires: expires)
+                    }
+                }
+            }
+        } else {
+            handoffOverlay = .ready(launchID: launchID, expires: expires)
         }
         show("语音待机已开启。返回原输入框后将自动开始识别。", succeeded: true)
     }
@@ -1031,31 +1043,36 @@ private struct StandbyHandoffOverlay: View {
     let onStayInApp: () -> Void
     let onEndStandby: () -> Void
     @State private var nudge = false
+    @State private var pulse = false
+    @State private var swipeOffset: CGFloat = -28
 
     enum State: Equatable {
         case arming(UUID)
+        case returning(launchID: UUID, expires: Date)
         case ready(launchID: UUID, expires: Date)
     }
 
     var body: some View {
         ZStack {
             Color(.systemBackground)
-                .opacity(0.97)
+                .opacity(0.98)
                 .ignoresSafeArea()
-            VStack(spacing: 24) {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.up.left")
-                        .font(.title3.weight(.bold))
-                        .foregroundStyle(YahTheme.accent)
-                        .offset(x: nudge ? -3 : 2, y: nudge ? -3 : 2)
-                    Text("点左上角返回原输入框")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Spacer()
+            VStack(spacing: 20) {
+                if case .ready = state {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.up.left")
+                            .font(.title3.weight(.bold))
+                            .foregroundStyle(YahTheme.accent)
+                            .offset(x: nudge ? -3 : 2, y: nudge ? -3 : 2)
+                        Text("点左上角返回，或从底部切回原输入框")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    .padding(.top, 8)
+                    .padding(.horizontal, 20)
+                    .accessibilityIdentifier("standby-return-guide")
                 }
-                .padding(.top, 8)
-                .padding(.horizontal, 20)
-                .accessibilityIdentifier("standby-return-guide")
 
                 Spacer()
 
@@ -1067,20 +1084,27 @@ private struct StandbyHandoffOverlay: View {
                         Text("正在开启语音待机…")
                             .font(.title3.weight(.semibold))
                     }
+                case .returning:
+                    VStack(spacing: 16) {
+                        micBadge
+                        Text("麦克风已就绪")
+                            .font(.title2.weight(.bold))
+                            .accessibilityIdentifier("standby-ready-title")
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text("正在返回原应用…")
+                                .font(.body)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 case .ready(_, let expires):
                     VStack(spacing: 16) {
-                        ZStack {
-                            Circle()
-                                .fill(YahTheme.accentBackground)
-                                .frame(width: 96, height: 96)
-                            Image(systemName: "mic.fill")
-                                .font(.system(size: 38, weight: .semibold))
-                                .foregroundStyle(YahTheme.accent)
-                        }
+                        micBadge
                         Text(standbyMinutes == 0 ? "单次语音已准备" : "\(standbyMinutes) 分钟语音待机已开启")
                             .font(.title2.weight(.bold))
                             .accessibilityIdentifier("standby-ready-title")
-                        Text("返回输入区域后将自动开始语音识别并上屏")
+                        Text("返回原输入框后将自动开始语音识别并上屏")
                             .font(.body)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -1099,10 +1123,8 @@ private struct StandbyHandoffOverlay: View {
                         .padding(.vertical, 8)
                         .background(Capsule().fill(Color.secondary.opacity(0.12)))
 
-                        Text("也可以在屏幕底部向右滑动快速切回")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 4)
+                        swipeReturnGuideCard
+                            .padding(.top, 6)
                     }
                 }
 
@@ -1121,7 +1143,67 @@ private struct StandbyHandoffOverlay: View {
             withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
                 nudge = true
             }
+            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: true)) {
+                pulse = true
+            }
+            withAnimation(.easeInOut(duration: 1.3).repeatForever(autoreverses: false)) {
+                swipeOffset = 34
+            }
         }
+    }
+
+    private var micBadge: some View {
+        ZStack {
+            Circle()
+                .fill(YahTheme.accentBackground)
+                .frame(width: 96, height: 96)
+                .scaleEffect(pulse ? 1.08 : 0.96)
+                .opacity(pulse ? 0.55 : 0.9)
+            Circle()
+                .fill(YahTheme.accentBackground)
+                .frame(width: 84, height: 84)
+            Image(systemName: "mic.fill")
+                .font(.system(size: 36, weight: .semibold))
+                .foregroundStyle(YahTheme.accent)
+        }
+    }
+
+    private var swipeReturnGuideCard: some View {
+        VStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("底部指示条向右滑，快速切回上一个应用", systemImage: "hand.draw")
+                Label("若来自桌面搜索（Spotlight），上滑回桌面再点搜索", systemImage: "magnifyingglass")
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.secondary.opacity(0.08))
+                    .frame(height: 54)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.secondary.opacity(0.16), lineWidth: 1)
+                    )
+                Capsule()
+                    .fill(Color.primary.opacity(0.35))
+                    .frame(width: 92, height: 5)
+                    .padding(.bottom, 10)
+                Circle()
+                    .fill(YahTheme.accent.opacity(0.28))
+                    .frame(width: 26, height: 26)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(YahTheme.accent, lineWidth: 1.5)
+                    )
+                    .offset(x: swipeOffset, y: -6)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: 320)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 24)
     }
 }
 
