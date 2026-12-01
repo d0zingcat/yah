@@ -143,9 +143,10 @@ struct ElevenLabsTranscriptionProvider: VoiceTranscriptionProvider {
         stripAudioEventTags(text).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Removes residual non-speech audio event tags (e.g. `[写字声]`, `(笑声)`) if any slip through.
+    /// Remove only known event labels; ordinary bracketed dictation must not be discarded.
     private static func stripAudioEventTags(_ text: String) -> String {
-        let pattern = #"[\[\(（【][^\]\)）】]{1,16}(?:声|音|笑|哭|咳|叹气|呼吸|鼓掌|掌声|音乐|噪声|噪音|杂音|静默|沉默|静音)[^\]\)）】]{0,4}[\]\)）】]"#
+        let event = #"写字声|笑声|哭声|咳嗽声|咳嗽|叹气|呼吸声|呼吸|鼓掌|掌声|音乐|噪声|噪音|杂音|静默|沉默|静音"#
+        let pattern = #"\[(?:"# + event + #")\]|\((?:"# + event + #")\)|（(?:"# + event + #")）|【(?:"# + event + #")】"#
         let stripped = text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
         return stripped.replacingOccurrences(of: #" {2,}"#, with: " ", options: .regularExpression)
     }
