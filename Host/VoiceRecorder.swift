@@ -346,6 +346,8 @@ final class VoiceRecorder: NSObject {
     var standbyDidEnd: (() -> Void)?
     private var engine: AVAudioEngine?
     private var capture: StandbyCapture?
+    private var keepAlivePlayer: AVAudioPlayer?
+    private var standbyToken: UUID?
     private var deadlineTimer: Timer?
     private var segmentTimer: Timer?
     private var configurationObserver: NSObjectProtocol?
@@ -362,11 +364,41 @@ final class VoiceRecorder: NSObject {
         AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsFloatKey: false
     ]
 
+    /// 1-second 16kHz 16-bit mono silent WAV used solely to keep the background audio session alive
+    /// without holding the hardware microphone input open while idle.
+    private static let silentKeepAliveWAV: Data = {
+        let sampleRate: UInt32 = 16_000
+        let channels: UInt16 = 1
+        let bitsPerSample: UInt16 = 16
+        let dataSize = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
+        let chunkSize = 36 + dataSize
+        var data = Data(capacity: Int(44 + dataSize))
+        func appendLE<T: FixedWidthInteger>(_ value: T) {
+            var le = value.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        data.append(contentsOf: "RIFF".utf8)
+        appendLE(chunkSize)
+        data.append(contentsOf: "WAVE".utf8)
+        data.append(contentsOf: "fmt ".utf8)
+        appendLE(UInt32(16))
+        appendLE(UInt16(1))
+        appendLE(channels)
+        appendLE(sampleRate)
+        appendLE(sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8))
+        appendLE(channels * (bitsPerSample / 8))
+        appendLE(bitsPerSample)
+        data.append(contentsOf: "data".utf8)
+        appendLE(dataSize)
+        data.append(Data(count: Int(dataSize)))
+        return data
+    }()
+
     private func activateAudio(forStandby: Bool = false) throws {
         let session = AVAudioSession.sharedInstance()
         do {
             if forStandby {
-                try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetoothHFP])
+                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             } else {
                 try session.setCategory(.record, mode: .measurement, options: [])
             }
@@ -374,10 +406,45 @@ final class VoiceRecorder: NSObject {
         } catch { throw VoiceRecorderError.recordingUnavailable }
     }
 
+    private func enterSilentKeepAlive() throws {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try session.setActive(true)
+            let player: AVAudioPlayer
+            if let existing = keepAlivePlayer {
+                player = existing
+            } else {
+                player = try AVAudioPlayer(data: Self.silentKeepAliveWAV)
+                player.numberOfLoops = -1
+                player.volume = 0
+                player.prepareToPlay()
+                keepAlivePlayer = player
+            }
+            if !player.isPlaying {
+                guard player.play() else { throw VoiceRecorderError.recordingUnavailable }
+            }
+        } catch {
+            throw VoiceRecorderError.recordingUnavailable
+        }
+    }
+
+    private func stopStandbyCaptureEngine() {
+        if let observer = configurationObserver { NotificationCenter.default.removeObserver(observer) }
+        configurationObserver = nil
+        if let engine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            engine.reset()
+        }
+        self.engine = nil
+        self.capture = nil
+    }
+
     func enableStandby(duration: TimeInterval = 10 * 60) async throws {
         if let deadline = standbyDeadline, deadline > Date() { return }
         guard recorder == nil, pendingStart == nil, pendingStandby == nil else { throw VoiceRecorderError.recordingUnavailable }
-        if capture != nil { endStandby(keeping: true) }
+        if standbyToken != nil { endStandby(keeping: true) }
         let request = UUID()
         pendingStandby = request
         defer { if pendingStandby == request { pendingStandby = nil } }
@@ -385,11 +452,79 @@ final class VoiceRecorder: NSObject {
         try Task.checkCancellation()
         guard pendingStandby == request else { throw CancellationError() }
         guard granted else { throw VoiceRecorderError.permissionDenied }
+        do {
+            try enterSilentKeepAlive()
+        } catch {
+            keepAlivePlayer?.stop()
+            keepAlivePlayer = nil
+            deactivateAudio()
+            throw error
+        }
+        let token = UUID()
+        standbyToken = token
+        standbyDeadline = Date().addingTimeInterval(duration)
+        scheduleDeadlineTimer(for: token, duration: duration)
+    }
+
+    func disableStandby() {
+        pendingStandby = nil
+        endStandby(keeping: false)
+    }
+
+    @discardableResult
+    func extendStandby(duration: TimeInterval = 10 * 60) -> Date? {
+        guard let token = standbyToken, let deadline = standbyDeadline, deadline > Date() else { return nil }
+        _ = capture?.extend(by: duration)
+        let next = Date().addingTimeInterval(duration)
+        standbyDeadline = next
+        scheduleDeadlineTimer(for: token, duration: duration)
+        return next
+    }
+
+    private func scheduleDeadlineTimer(for token: UUID, duration: TimeInterval) {
+        deadlineTimer?.invalidate()
+        deadlineTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.standbyToken == token else { return }
+                self.endStandby(keeping: true)
+            }
+        }
+    }
+
+    private func endStandby(keeping: Bool) {
+        guard standbyToken != nil || capture != nil || engine != nil || keepAlivePlayer != nil else { return }
+        standbyToken = nil
+        standbyDeadline = nil
+        deadlineTimer?.invalidate()
+        deadlineTimer = nil
+        segmentTimer?.invalidate()
+        segmentTimer = nil
+        stopPreview()
+        let result = capture?.end(keeping: keeping)
+        stopStandbyCaptureEngine()
+        keepAlivePlayer?.stop()
+        keepAlivePlayer = nil
+        deactivateAudio()
+        if let result { didFinish?(result) }
+        standbyDidEnd?()
+    }
+
+    private func deactivateAudio() {
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    private func startStandbyCapture(url: URL) throws {
+        guard let deadline = standbyDeadline, deadline > Date() else {
+            endStandby(keeping: true)
+            throw VoiceRecorderError.recordingUnavailable
+        }
+        guard capture == nil, engine == nil else { throw VoiceRecorderError.recordingUnavailable }
+        let remaining = max(1, deadline.timeIntervalSinceNow)
         try activateAudio(forStandby: true)
         let session = AVAudioSession.sharedInstance()
         guard session.isInputAvailable, !session.currentRoute.inputs.isEmpty,
               session.inputNumberOfChannels > 0, session.sampleRate.isFinite, session.sampleRate > 0 else {
-            deactivateAudio()
+            try? enterSilentKeepAlive()
             throw VoiceRecorderError.recordingUnavailable
         }
         let engine = AVAudioEngine()
@@ -398,10 +533,11 @@ final class VoiceRecorder: NSObject {
         let format = input.outputFormat(forBus: 0)
         guard hardware.sampleRate.isFinite, hardware.sampleRate > 0, hardware.channelCount > 0,
               format.sampleRate.isFinite, format.sampleRate > 0, format.channelCount > 0 else {
-            deactivateAudio()
+            try? enterSilentKeepAlive()
             throw VoiceRecorderError.recordingUnavailable
         }
-        let capture = StandbyCapture(input: format, duration: duration)
+        let capture = StandbyCapture(input: format, duration: remaining)
+        let id = try capture.begin(url: url, settings: Self.wavSettings, maximum: Self.maximumDuration)
         capture.install(on: input) { [weak self, weak capture] boundary in
             Task { @MainActor in
                 guard let self, let capture, self.capture === capture else { return }
@@ -414,90 +550,38 @@ final class VoiceRecorder: NSObject {
         }
         do { try engine.start() }
         catch {
+            _ = capture.end(keeping: false)
             input.removeTap(onBus: 0)
-            deactivateAudio()
+            engine.reset()
+            try? enterSilentKeepAlive()
             throw VoiceRecorderError.recordingUnavailable
         }
         self.engine = engine
         self.capture = capture
-        standbyDeadline = Date().addingTimeInterval(duration)
-        scheduleDeadlineTimer(for: capture, duration: duration)
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
+        ) { [weak self, weak capture] _ in
             Task { @MainActor in
-                guard let self, self.capture === capture else { return }
+                guard let self, let capture, self.capture === capture else { return }
                 self.disableStandby()
             }
         }
-    }
-
-    func disableStandby() {
-        pendingStandby = nil
-        endStandby(keeping: false)
-    }
-
-    @discardableResult
-    func extendStandby(duration: TimeInterval = 10 * 60) -> Date? {
-        guard let capture, capture.extend(by: duration) else { return nil }
-        let next = Date().addingTimeInterval(duration)
-        standbyDeadline = next
-        scheduleDeadlineTimer(for: capture, duration: duration)
-        return next
-    }
-
-    private func scheduleDeadlineTimer(for capture: StandbyCapture, duration: TimeInterval) {
-        deadlineTimer?.invalidate()
-        deadlineTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
+        startPreview()
+        segmentTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self, weak capture] _ in
             Task { @MainActor in
-                guard let self, self.capture === capture else { return }
-                self.endStandby(keeping: true)
+                guard let self, let capture, self.capture === capture, capture.matches(id) else { return }
+                self.stop()
             }
         }
-    }
-
-    private func endStandby(keeping: Bool) {
-        guard let capture, let engine else { return }
-        self.capture = nil
-        self.engine = nil
-        standbyDeadline = nil
-        deadlineTimer?.invalidate()
-        deadlineTimer = nil
-        if let observer = configurationObserver { NotificationCenter.default.removeObserver(observer) }
-        configurationObserver = nil
-        segmentTimer?.invalidate()
-        segmentTimer = nil
-        stopPreview()
-        let result = capture.end(keeping: keeping)
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        deactivateAudio()
-        if let result { didFinish?(result) }
-        standbyDidEnd?()
-    }
-
-    private func deactivateAudio() {
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
     func start() async throws {
         try Task.checkCancellation()
         guard recorder == nil, pendingStart == nil, pendingStandby == nil else { throw VoiceRecorderError.recordingUnavailable }
         let url = Self.newFile
-        if let capture {
-            guard let deadline = standbyDeadline, deadline > Date() else {
-                endStandby(keeping: true)
-                throw VoiceRecorderError.recordingUnavailable
-            }
+        if standbyToken != nil {
             do {
-                let id = try capture.begin(url: url, settings: Self.wavSettings, maximum: Self.maximumDuration)
-                startPreview()
-                segmentTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self] _ in
-                    Task { @MainActor in
-                        guard let self, self.capture === capture, capture.matches(id) else { return }
-                        self.stop()
-                    }
-                }
+                try startStandbyCapture(url: url)
             } catch {
                 try? FileManager.default.removeItem(at: url)
                 throw error
@@ -533,7 +617,14 @@ final class VoiceRecorder: NSObject {
         segmentTimer?.invalidate()
         segmentTimer = nil
         if let capture {
-            if let result = capture.end(keeping: true) { didFinish?(result) }
+            let result = capture.end(keeping: true)
+            stopStandbyCaptureEngine()
+            if standbyToken != nil {
+                if (try? enterSilentKeepAlive()) == nil {
+                    endStandby(keeping: false)
+                }
+            }
+            if let result { didFinish?(result) }
             return
         }
         guard let url = releaseRecording() else { return }
@@ -545,7 +636,16 @@ final class VoiceRecorder: NSObject {
         pendingStart = nil
         segmentTimer?.invalidate()
         segmentTimer = nil
-        if let capture { _ = capture.end(keeping: false); return }
+        if let capture {
+            _ = capture.end(keeping: false)
+            stopStandbyCaptureEngine()
+            if standbyToken != nil {
+                if (try? enterSilentKeepAlive()) == nil {
+                    endStandby(keeping: false)
+                }
+            }
+            return
+        }
         if let url = releaseRecording() { try? FileManager.default.removeItem(at: url) }
     }
 
@@ -583,7 +683,7 @@ extension VoiceRecorder: @preconcurrency AVAudioRecorderDelegate {
     }
 
     func fail() {
-        if capture != nil || pendingStandby != nil { disableStandby(); return }
+        if standbyToken != nil || capture != nil || pendingStandby != nil { disableStandby(); return }
         guard recorder != nil else { return }
         cancel()
         didFinish?(.failure(VoiceRecorderError.recordingUnavailable))
