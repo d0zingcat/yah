@@ -441,17 +441,6 @@ private struct VoiceSetupView: View {
                 }
 
                 Section("诊断") {
-                    Picker("待机录音模式（实验）", selection: Binding(
-                        get: { StandbyAudioStrategy.current },
-                        set: { newValue in
-                            StandbyAudioStrategy.current = newValue
-                            if standby.session != nil { endStandby() }
-                        }
-                    )) {
-                        ForEach(StandbyAudioStrategy.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
                     NavigationLink("语音调试日志") { VoiceDebugLogView() }
                 }
 

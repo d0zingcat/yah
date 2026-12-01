@@ -4,6 +4,10 @@
 
 ## 2026-12-01
 
+### 0.1 (50)
+
+- 移除设置页中的「待机录音模式（实验）」选项，固定使用方案 A（`AVAudioEngine` + `AVAudioApplication.setInputMuted` + 1 LSB 后台静音保活），仅保留「语音调试日志」入口。
+
 ### 0.1 (49)
 
 - 正式默认采用方案 A（`AVAudioEngine` + `AVAudioApplication.setInputMuted` + 1 LSB 后台静音保活），进入待机即默认静音熄灭灵动岛橙点，仅在说话时亮起，录完即灭且后续免跳转秒开（设置 → 诊断中仍保留 A/B/C 三模式切换与分级日志）。

@@ -557,7 +557,7 @@ final class VoiceRecorder: NSObject {
         try Task.checkCancellation()
         guard pendingStandby == request else { throw CancellationError() }
         guard granted else { throw VoiceRecorderError.permissionDenied }
-        let strategy = StandbyAudioStrategy.current
+        let strategy: StandbyAudioStrategy = .engineInputMute
         activeStrategy = strategy
         do {
             try activateAudio(forStandby: true)
