@@ -4,6 +4,10 @@
 
 ## 2026-12-01
 
+### 0.1 (45)
+
+- 语音待机 `.playAndRecord` 会话移除 `.mixWithOthers`（改为非混音会话），验证后台恢复 `AVAudioEngine` 录音是否不再触发 CoreAudio 2003329396。
+
 ### 0.1 (44)
 
 - 语音待机停录后改用 `AVAudioEngine.pause()` 复用前台创建的录音引擎，避免后台重建引擎触发 CoreAudio 2003329396 错误。

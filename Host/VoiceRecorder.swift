@@ -406,7 +406,7 @@ final class VoiceRecorder: NSObject {
         let session = AVAudioSession.sharedInstance()
         do {
             if forStandby {
-                try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetoothHFP])
+                try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
             } else {
                 try session.setCategory(.record, mode: .measurement, options: [])
             }
