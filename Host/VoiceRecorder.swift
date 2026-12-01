@@ -2,9 +2,43 @@ import AVFAudio
 import Darwin
 import Foundation
 
+private let previewSampleInterval: TimeInterval = 0.08
+
 private func voiceLevel(decibels: Float) -> Float {
     guard decibels.isFinite else { return 0 }
     return min(1, max(0, (decibels + 56) / 50))
+}
+
+private struct StandbyLevelMeter {
+    private let framesPerLevel: Int
+    private var frameCount = 0
+    private var powerSum: Double = 0
+    private var levels: [Float] = []
+
+    init(sampleRate: Double) {
+        framesPerLevel = max(1, Int((sampleRate * previewSampleInterval).rounded()))
+    }
+
+    // Meter fixed audio windows even when a tap delivers several windows at once.
+    mutating func append(_ samples: UnsafeBufferPointer<Float>) {
+        for sample in samples {
+            let amplitude = Double(sample)
+            powerSum += amplitude * amplitude
+            frameCount += 1
+            if frameCount == framesPerLevel {
+                let power = powerSum / Double(framesPerLevel)
+                levels.append(power > 0 ? voiceLevel(decibels: Float(10 * log10(power))) : 0)
+                if levels.count > 16 { levels.removeFirst() }
+                powerSum = 0
+                frameCount = 0
+            }
+        }
+    }
+
+    mutating func takeLevels() -> [Float] {
+        defer { levels.removeAll(keepingCapacity: true) }
+        return levels
+    }
 }
 
 enum VoiceRecorderError: LocalizedError {
@@ -42,6 +76,7 @@ private final class StandbyCapture: @unchecked Sendable {
         var stopped = false
         var failed = false
         var frames: AVAudioFramePosition = 0
+        var meter: StandbyLevelMeter
 
         init(input: AVAudioFormat, maximum: TimeInterval, url: URL, settings: [String: Any]) throws {
             guard let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
@@ -51,6 +86,7 @@ private final class StandbyCapture: @unchecked Sendable {
             self.converter = converter
             self.limit = ProcessInfo.processInfo.systemUptime + maximum
             self.file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            self.meter = StandbyLevelMeter(sampleRate: output.sampleRate)
         }
 
         func append(_ buffer: AVAudioPCMBuffer) throws {
@@ -70,6 +106,9 @@ private final class StandbyCapture: @unchecked Sendable {
             if converted.frameLength > 0 {
                 try file?.write(from: converted)
                 frames += AVAudioFramePosition(converted.frameLength)
+                if let samples = converted.floatChannelData?[0] {
+                    meter.append(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength)))
+                }
             }
         }
 
@@ -98,8 +137,6 @@ private final class StandbyCapture: @unchecked Sendable {
     private var limit: TimeInterval
     private var notifiedExpiry = false
     private var current: Segment?
-    private var powerSum: Double = 0
-    private var sampleCount = 0
 
     init(input: AVAudioFormat, duration: TimeInterval) {
         self.input = input
@@ -120,8 +157,6 @@ private final class StandbyCapture: @unchecked Sendable {
         defer { lock.unlock() }
         guard current == nil, ProcessInfo.processInfo.systemUptime < limit else { throw VoiceRecorderError.recordingUnavailable }
         let segment = try Segment(input: input, maximum: maximum, url: url, settings: settings)
-        powerSum = 0
-        sampleCount = 0
         current = segment
         return segment.id
     }
@@ -148,7 +183,6 @@ private final class StandbyCapture: @unchecked Sendable {
         }
         // A hardware buffer delivered after the button tap can begin before it.
         guard time.isHostTimeValid, time.hostTime >= current.openedAt else { return nil }
-        accumulatePower(buffer)
         do { try current.append(buffer) }
         catch {
             current.stopped = true
@@ -158,47 +192,10 @@ private final class StandbyCapture: @unchecked Sendable {
         return nil
     }
 
-    private func accumulatePower(_ buffer: AVAudioPCMBuffer) {
-        let frames = Int(buffer.frameLength)
-        let channels = Int(buffer.format.channelCount)
-        let stride = buffer.stride
-        guard frames > 0, channels > 0 else { return }
-        var sum: Double = 0
-        if let data = buffer.floatChannelData {
-            for channel in 0..<channels {
-                for frame in 0..<frames {
-                    let sample = Double(data[channel][frame * stride])
-                    sum += sample * sample
-                }
-            }
-        } else if let data = buffer.int16ChannelData {
-            for channel in 0..<channels {
-                for frame in 0..<frames {
-                    let sample = Double(data[channel][frame * stride]) / 32768
-                    sum += sample * sample
-                }
-            }
-        } else if let data = buffer.int32ChannelData {
-            for channel in 0..<channels {
-                for frame in 0..<frames {
-                    let sample = Double(data[channel][frame * stride]) / 2147483648
-                    sum += sample * sample
-                }
-            }
-        } else {
-            return
-        }
-        powerSum += sum
-        sampleCount += frames * channels
-    }
-
-    func takeLevel() -> Float {
+    func takeLevels() -> [Float] {
         lock.lock()
         defer { lock.unlock() }
-        let power = sampleCount > 0 ? powerSum / Double(sampleCount) : 0
-        powerSum = 0
-        sampleCount = 0
-        return power > 0 ? voiceLevel(decibels: Float(10 * log10(power))) : 0
+        return current?.meter.takeLevels() ?? []
     }
 
     func matches(_ id: UUID) -> Bool {
@@ -318,19 +315,21 @@ final class VoiceRecorder: NSObject {
         previewLevels = []
         levelTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 80_000_000)
+                try? await Task.sleep(for: .seconds(previewSampleInterval))
                 guard !Task.isCancelled, let self, self.previewID == id else { break }
-                let level: Float
                 if let capture = self.capture {
-                    level = capture.takeLevel()
+                    let levels = capture.takeLevels()
+                    guard !levels.isEmpty else { continue }
+                    self.previewLevels.append(contentsOf: levels)
                 } else if let recorder = self.recorder {
                     recorder.updateMeters()
-                    level = voiceLevel(decibels: recorder.averagePower(forChannel: 0))
+                    self.previewLevels.append(voiceLevel(decibels: recorder.averagePower(forChannel: 0)))
                 } else {
                     break
                 }
-                self.previewLevels.append(level)
-                if self.previewLevels.count > 16 { self.previewLevels.removeFirst() }
+                if self.previewLevels.count > 16 {
+                    self.previewLevels.removeFirst(self.previewLevels.count - 16)
+                }
                 self.pushPreview()
             }
         }

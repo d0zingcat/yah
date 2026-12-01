@@ -746,11 +746,12 @@ final class KeyboardController: UIInputViewController {
                 let stopping = stoppingVoice?.recording == s.id
                 let capturing = !s.transcribing && !stopping
                 let snapshot = capturing ? s.currentPreview : nil
+                let levels = snapshot.flatMap { now.timeIntervalSince($0.updated) < 0.6 ? $0.levels : nil }
                 let listeningTitle = ownsSession ? "再次轻触结束" : "轻触结束并输入到此处"
                 voicePanel.renderDirect(
                     title: capturing ? listeningTitle : "正在识别…",
                     message: ownsSession ? (snapshot?.text ?? "") : "",
-                    levels: snapshot?.levels ?? [],
+                    levels: levels ?? [],
                     mode: capturing ? .listening : .finishing,
                     actionTitle: capturing ? "完成" : nil
                 )
@@ -1917,6 +1918,21 @@ private final class CandidateScrollView: UIScrollView {
     }
 }
 
+private enum KeyboardVoiceWaveform {
+    static let barCount = 7
+    static let minimumHeight: CGFloat = 4
+    static let maximumHeight: CGFloat = 34
+
+    static func heights(for levels: [Float]) -> [CGFloat] {
+        let recent = levels.suffix(barCount)
+        // The newest reading is on the right. Unfilled positions represent silence.
+        return Array(repeating: minimumHeight, count: barCount - recent.count) + recent.map {
+            let level = $0.isFinite ? CGFloat(min(1, max(0, $0))) : 0
+            return minimumHeight + (maximumHeight - minimumHeight) * sqrt(level)
+        }
+    }
+}
+
 private final class KeyboardOrbWaveformView: UIView {
     enum Mode { case idle, starting, listening, finishing }
 
@@ -1929,10 +1945,9 @@ private final class KeyboardOrbWaveformView: UIView {
         }
     }
 
-    private static let barProfile: [CGFloat] = [0.48, 0.68, 0.86, 1, 0.86, 0.68, 0.48]
-    private static let restingBarLevels = barProfile.map { $0 * 0.38 }
-    private var samples: [Float] = []
-    private var barLevels = restingBarLevels
+    private static let restingBarHeights = KeyboardVoiceWaveform.heights(for: [])
+    private var targetBarHeights = restingBarHeights
+    private var barHeights = restingBarHeights
     private var energy: CGFloat = 0
     private var coreScale: CGFloat = 1
     private var displayLink: CADisplayLink?
@@ -1970,8 +1985,14 @@ private final class KeyboardOrbWaveformView: UIView {
     }
 
     func update(levels: [Float], mode: Mode) {
-        samples = Array(levels.suffix(Self.barProfile.count))
-        guard self.mode != mode else { return }
+        targetBarHeights = mode == .listening ? KeyboardVoiceWaveform.heights(for: levels) : Self.restingBarHeights
+        guard self.mode != mode else {
+            if displayLink == nil, barHeights != targetBarHeights {
+                barHeights = targetBarHeights
+                setNeedsDisplay()
+            }
+            return
+        }
         self.mode = mode
         elapsed = 0
         ripplePhase = 0
@@ -1988,7 +2009,7 @@ private final class KeyboardOrbWaveformView: UIView {
             ripplePhase = 0
             energy = 0
             coreScale = 1
-            barLevels = Self.restingBarLevels
+            barHeights = targetBarHeights
             setNeedsDisplay()
             return
         }
@@ -2007,25 +2028,21 @@ private final class KeyboardOrbWaveformView: UIView {
         lastFrame = timestamp
         elapsed += delta
 
-        let listening = mode == .listening
-        let peak = listening ? CGFloat(samples.suffix(3).max() ?? 0) : 0
-        let targetEnergy = min(1, max(0, peak))
+        let height = targetBarHeights.last ?? KeyboardVoiceWaveform.minimumHeight
+        let targetEnergy = (height - KeyboardVoiceWaveform.minimumHeight)
+            / (KeyboardVoiceWaveform.maximumHeight - KeyboardVoiceWaveform.minimumHeight)
         let energySpeed: CGFloat = targetEnergy > energy ? 18 : 10
         energy += (targetEnergy - energy) * (1 - exp(-energySpeed * delta))
 
-        let breathing = listening ? 0.006 * sin(elapsed * 1.6) * (1 - energy) : 0
+        let breathing = mode == .listening ? 0.006 * sin(elapsed * 1.6) * (1 - energy) : 0
         let targetScale = 1 + breathing + 0.035 * energy
         coreScale += (targetScale - coreScale) * (1 - exp(-12 * delta))
         ripplePhase += delta * (1 + energy * 1.3) / 1.55
 
-        for index in barLevels.indices {
-            let offset = CGFloat(index)
-            let modulation = 1 + 0.18 * sin(elapsed * (5 + offset * 0.35) - offset * 1.15)
-            let target = listening
-                ? Self.barProfile[index] * (0.38 + 0.62 * min(1, targetEnergy * modulation))
-                : Self.restingBarLevels[index]
-            let speed: CGFloat = target > barLevels[index] ? 28 : 12
-            barLevels[index] += (target - barLevels[index]) * (1 - exp(-speed * delta))
+        for index in barHeights.indices {
+            let difference = targetBarHeights[index] - barHeights[index]
+            let speed: CGFloat = difference > 0 ? 35 : 22
+            barHeights[index] += difference * (1 - exp(-speed * delta))
         }
         setNeedsDisplay()
     }
@@ -2088,8 +2105,7 @@ private final class KeyboardOrbWaveformView: UIView {
         let barWidth: CGFloat = 3
         let pitch: CGFloat = 9
         let startX = center.x - 20
-        for (index, level) in barLevels.enumerated() {
-            let height = max(4, 34 * level)
+        for (index, height) in barHeights.enumerated() {
             let bar = CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height)
             pillInk.withAlphaComponent(0.82).setFill()
             UIBezierPath(roundedRect: bar, cornerRadius: barWidth / 2).fill()
