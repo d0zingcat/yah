@@ -440,6 +440,10 @@ private struct VoiceSetupView: View {
                     Text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。")
                 }
 
+                Section("诊断") {
+                    NavigationLink("语音调试日志") { VoiceDebugLogView() }
+                }
+
             }
             .navigationTitle("YaH")
             .task {
@@ -481,6 +485,7 @@ private struct VoiceSetupView: View {
             }
             .onDisappear { if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() } }
             .onChange(of: scenePhase) { value in
+                VoiceDebugLog.debug("Host", "scenePhase -> \(value)")
                 if value == .background {
                     handoffOverlay = nil
                     if enablingStandby { endStandby() }
@@ -493,12 +498,14 @@ private struct VoiceSetupView: View {
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                VoiceDebugLog.warning("Host", "protectedDataWillBecomeUnavailable -> endStandby")
                 endStandby()
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
                 .receive(on: DispatchQueue.main)) { notification in
-                if (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
-                    == AVAudioSession.InterruptionType.began.rawValue {
+                let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                VoiceDebugLog.warning("Host", "AVAudioSession.interruption type=\(String(describing: typeRaw))")
+                if typeRaw == AVAudioSession.InterruptionType.began.rawValue {
                     endStandby()
                     recorder.fail()
                 }
@@ -604,7 +611,9 @@ private struct VoiceSetupView: View {
                     standby.finish()
                 }
                 try standby.begin(until: expires, onStart: { id in
+                    VoiceDebugLog.info("Host", "standby onStart id=\(id.uuidString.prefix(8)) phase=\(phase)")
                     guard phase == .idle else {
+                        VoiceDebugLog.warning("Host", "standby onStart rejected: phase=\(phase)")
                         VoiceHandoff.publishFailure("请等上一段听写结束后再试。", for: id)
                         VoiceHandoff.clearStart(id)
                         return
@@ -644,6 +653,11 @@ private struct VoiceSetupView: View {
                 try? await Task.sleep(nanoseconds: delayNanoseconds)
                 guard !Task.isCancelled else { return }
                 let outcome = await HostReturn.shared.returnToHost(hint: hint)
+                if outcome == .opened {
+                    VoiceDebugLog.info("Host", "returnToHost hint=\(hint ?? "nil") outcome=opened")
+                } else {
+                    VoiceDebugLog.warning("Host", "returnToHost hint=\(hint ?? "nil") outcome=\(outcome)")
+                }
                 guard !Task.isCancelled else { return }
                 if outcome != .opened {
                     withAnimation(.easeInOut(duration: 0.2)) {
@@ -1231,5 +1245,70 @@ struct YahVoiceShortcuts: AppShortcutsProvider {
         AppShortcut(intent: StartYahVoice(), phrases: [
             "Start voice input with \(.applicationName)"
         ], shortTitle: "开始语音输入", systemImageName: "mic.fill")
+    }
+}
+
+private struct VoiceDebugLogView: View {
+    @State private var logText = ""
+    @State private var copied = false
+    @State private var level = VoiceDebugLog.minimumLevel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("采集级别")
+                    .font(.subheadline)
+                Spacer()
+                Picker("采集级别", selection: $level) {
+                    ForEach(VoiceDebugLog.Level.allCases) { item in
+                        Text(item.displayName).tag(item)
+                    }
+                }
+                .labelsHidden()
+                .onChange(of: level) { newValue in
+                    VoiceDebugLog.minimumLevel = newValue
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemGroupedBackground))
+            Divider()
+            ScrollView {
+                Text(logText.isEmpty ? "暂无日志。排查问题时可将采集级别临时切到 Debug，复现后点右上角刷新。" : logText)
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
+        }
+        .navigationTitle("语音调试日志")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                Button(copied ? "已复制" : "复制") {
+                    UIPasteboard.general.string = logText
+                    copied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        copied = false
+                    }
+                }
+                .disabled(logText.isEmpty)
+                Button("刷新") { reload() }
+                Button("清空", role: .destructive) {
+                    VoiceDebugLog.clear()
+                    reload()
+                }
+                .disabled(logText.isEmpty)
+            }
+        }
+        .onAppear {
+            level = VoiceDebugLog.minimumLevel
+            reload()
+        }
+    }
+
+    private func reload() {
+        logText = VoiceDebugLog.read()
     }
 }

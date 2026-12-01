@@ -171,9 +171,12 @@ final class KeyboardController: UIInputViewController {
                 .appendingPathComponent(VoiceHandoff.keyboardTicket()?.uuidString ?? "setup")
         }
         if let standby {
+            let age = String(format: "%.2f", Date().timeIntervalSince(standby.updated))
+            VoiceDebugLog.info("KB", "mic tap -> standby active (hbAge=\(age)s), requesting start")
             _ = startStandbyDictation(in: standby, document: document)
             return nil
         }
+        VoiceDebugLog.info("KB", "mic tap -> no standby, launching host app (hint=\(hostBundleIDHint() ?? "nil"))")
         let launchID = UUID()
         do {
             try VoiceHandoff.rememberStandbyLaunch(id: launchID)

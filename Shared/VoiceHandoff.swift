@@ -431,3 +431,109 @@ extension VoiceHandoff {
     }
 }
 
+enum VoiceDebugLog {
+    enum Level: Int, CaseIterable, Identifiable, Comparable {
+        case debug = 0
+        case info = 1
+        case warning = 2
+        case error = 3
+
+        var id: Int { rawValue }
+
+        var tag: String {
+            switch self {
+            case .debug: return "DEBUG"
+            case .info: return "INFO"
+            case .warning: return "WARN"
+            case .error: return "ERROR"
+            }
+        }
+
+        var displayName: String {
+            switch self {
+            case .debug: return "Debug（全量）"
+            case .info: return "Info（关键节点）"
+            case .warning: return "Warning（默认）"
+            case .error: return "Error（仅错误）"
+            }
+        }
+
+        static func < (lhs: Level, rhs: Level) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    private static let suiteName = "group.local.yah.voice"
+    private static let levelKey = "voiceDebugLogLevel"
+    private static let maxBytes = 65_536
+    private static let lock = NSLock()
+    private static let formatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    static var minimumLevel: Level {
+        get {
+            guard let defaults = UserDefaults(suiteName: suiteName),
+                  defaults.object(forKey: levelKey) != nil,
+                  let level = Level(rawValue: defaults.integer(forKey: levelKey)) else {
+                return .warning
+            }
+            return level
+        }
+        set {
+            UserDefaults(suiteName: suiteName)?.set(newValue.rawValue, forKey: levelKey)
+        }
+    }
+
+    private static var logURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)?
+            .appendingPathComponent("voice-debug.log")
+    }
+
+    static func debug(_ source: String, _ message: String) { record(.debug, source, message) }
+    static func info(_ source: String, _ message: String) { record(.info, source, message) }
+    static func warning(_ source: String, _ message: String) { record(.warning, source, message) }
+    static func error(_ source: String, _ message: String) { record(.error, source, message) }
+
+    static func record(_ level: Level, _ source: String, _ message: String) {
+        guard level >= minimumLevel else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = logURL else { return }
+        let line = "\(formatter.string(from: Date())) [\(level.tag)] [\(source)] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if let existing = try? Data(contentsOf: url) {
+            var combined = existing
+            combined.append(data)
+            if combined.count > maxBytes {
+                let tail = combined.suffix(maxBytes)
+                if let newline = tail.firstIndex(of: 0x0A) {
+                    combined = Data(tail[tail.index(after: newline)...])
+                } else {
+                    combined = Data(tail)
+                }
+            }
+            try? combined.write(to: url, options: .atomic)
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    static func read() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = logURL, let data = try? Data(contentsOf: url),
+              let text = String(data: data, encoding: .utf8) else { return "" }
+        return text
+    }
+
+    static func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let url = logURL else { return }
+        try? FileManager.default.removeItem(at: url)
+    }
+}
+
