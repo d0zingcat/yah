@@ -66,6 +66,7 @@ final class KeyboardController: UIInputViewController {
     private var voiceMessage: (text: String, document: UUID?, until: Date)?
     private var singleSource: (document: UUID, since: Date)?
     private var standbyLaunch: (id: UUID, expires: Date)?
+    private var autoStartedVoice: (recording: UUID, startedAt: Date)?
     private var lastDeliveryLookup: (document: UUID, latest: UUID?)?
     private var resultWaitBegan: Date?
     private let voiceStatus = UILabel()
@@ -87,6 +88,7 @@ final class KeyboardController: UIInputViewController {
     ))
 
     private var isKeyboardVisible = false
+    private var visibleSince: Date?
 
     deinit {
         backspaceTimer?.invalidate()
@@ -596,12 +598,18 @@ final class KeyboardController: UIInputViewController {
               textDocumentProxy.isSecureTextEntry != true,
               let document = currentDocumentID,
               let armed = VoiceHandoff.pendingArmedStart(for: standby),
-              VoiceDelivery.armedOrigin(for: armed.launchID)?.document == document else { return }
+              let origin = VoiceDelivery.armedOrigin(for: armed.launchID) else { return }
+        // Host apps may regenerate documentIdentifier after an app switch.
+        guard origin.document == document
+            || (visibleSince.map { Date().timeIntervalSince($0) <= 5 } ?? false) else { return }
         guard VoiceHandoff.consumeArmedStart(armed.launchID, in: standby) != nil else { return }
         VoiceDelivery.clearArmedOrigin(armed.launchID)
         if standbyLaunch?.id == armed.launchID { standbyLaunch = nil }
         singleSource = nil
-        _ = startStandbyDictation(in: standby, document: document, refreshUI: false)
+        if startStandbyDictation(in: standby, document: document, refreshUI: false),
+           let starting = startingVoice {
+            autoStartedVoice = (starting.recording, Date())
+        }
     }
 
     private func updateVoiceHandoff() {
@@ -620,6 +628,28 @@ final class KeyboardController: UIInputViewController {
             _ = notify_post(session.cancelSignal)
         }
         let visibleSession = cancelledSession ? nil : session
+
+        if let auto = autoStartedVoice {
+            let stillActive = visibleSession?.id == auto.recording
+                || startingVoice?.recording == auto.recording
+                || waitingForVoice?.recording == auto.recording
+            if !stillActive || now.timeIntervalSince(auto.startedAt) > 5 {
+                autoStartedVoice = nil
+            } else if let document {
+                let needsRebind = (startingVoice?.recording == auto.recording && startingVoice?.document != document)
+                    || (visibleSession?.id == auto.recording && VoiceDelivery.origin(for: auto.recording) != document)
+                    || (waitingForVoice?.recording == auto.recording && waitingForVoice?.document != document)
+                if needsRebind {
+                    _ = VoiceDelivery.rebind(auto.recording, to: document)
+                    if let starting = startingVoice, starting.recording == auto.recording {
+                        startingVoice = (auto.recording, document, starting.expires)
+                    }
+                    if let waiting = waitingForVoice, waiting.recording == auto.recording {
+                        waitingForVoice = (auto.recording, document)
+                    }
+                }
+            }
+        }
 
         if let retry = retryingVoice {
             if (visibleSession?.id == retry.recording && visibleSession?.transcribing == true) || pending?.recordingID == retry.recording {
@@ -834,6 +864,7 @@ final class KeyboardController: UIInputViewController {
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         isKeyboardVisible = true
+        visibleSince = Date()
         UserDefaults(suiteName: "group.local.yah.voice")?.set(true, forKey: "yahKeyboardWasActivated")
         updateVoiceHandoff()
     }
@@ -843,11 +874,13 @@ final class KeyboardController: UIInputViewController {
         keyPreview.dismiss()
         stopBackspaceRepeat()
         isKeyboardVisible = false
+        visibleSince = nil
     }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         isKeyboardVisible = false
+        visibleSince = nil
         contextualRanking?.clear()
         composition.updateContextualOrder(nil)
         closeCandidates()
