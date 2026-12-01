@@ -414,7 +414,7 @@ final class VoiceRecorder: NSObject {
             } else {
                 player = try AVAudioPlayer(data: Self.silentKeepAliveWAV)
                 player.numberOfLoops = -1
-                player.volume = 0
+                player.volume = 0.01
                 player.prepareToPlay()
                 keepAlivePlayer = player
             }
@@ -432,7 +432,6 @@ final class VoiceRecorder: NSObject {
         if let engine {
             engine.stop()
             engine.inputNode.removeTap(onBus: 0)
-            engine.reset()
         }
         self.engine = nil
         self.capture = nil
@@ -624,11 +623,10 @@ final class VoiceRecorder: NSObject {
         segmentTimer = nil
         if let capture {
             let result = capture.end(keeping: true)
+            let keepAliveReady = standbyToken == nil || (try? ensureKeepAlivePlayer()) != nil
             stopStandbyCaptureEngine()
-            if standbyToken != nil {
-                if (try? ensureKeepAlivePlayer()) == nil {
-                    endStandby(keeping: false)
-                }
+            if !keepAliveReady {
+                endStandby(keeping: false)
             }
             if let result { didFinish?(result) }
             return
@@ -644,11 +642,10 @@ final class VoiceRecorder: NSObject {
         segmentTimer = nil
         if let capture {
             _ = capture.end(keeping: false)
+            let keepAliveReady = standbyToken == nil || (try? ensureKeepAlivePlayer()) != nil
             stopStandbyCaptureEngine()
-            if standbyToken != nil {
-                if (try? ensureKeepAlivePlayer()) == nil {
-                    endStandby(keeping: false)
-                }
+            if !keepAliveReady {
+                endStandby(keeping: false)
             }
             return
         }
