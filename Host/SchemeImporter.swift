@@ -167,6 +167,12 @@ struct CommunitySchemeSettings: View {
 }
 
 private actor PersonalLexiconStore {
+    private enum EditError: LocalizedError {
+        case duplicate
+
+        var errorDescription: String? { "已有相同词条和编码，请使用其他词条或编码。" }
+    }
+
     static let shared = PersonalLexiconStore()
     func load() throws -> [PersonalLexicon.Entry] { try PersonalLexicon.load() }
 
@@ -174,6 +180,9 @@ private actor PersonalLexiconStore {
         var current = try load()
         if let old {
             guard let index = current.firstIndex(of: old) else { throw PersonalLexicon.ImportError.changed }
+            guard !updates.contains(where: { update in
+                update.id != old.id && current.contains { $0.id == update.id }
+            }) else { throw EditError.duplicate }
             current.remove(at: index)
         }
         let result = PersonalLexicon.merged(current, updates)
