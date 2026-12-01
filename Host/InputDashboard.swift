@@ -137,6 +137,16 @@ struct InputDashboardView: View {
                     .padding(.bottom, -14)
 
                     statisticsCard
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("写作频率")
+                                .font(.system(.subheadline, design: .default).weight(.semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                        }
+                        InputHeatmapCard(snapshot: snapshot, onSelectDay: selectHeatmapDay)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 30)
@@ -438,6 +448,21 @@ struct InputDashboardView: View {
         }
     }
 
+    private func selectHeatmapDay(_ dayKey: Int) {
+        let today = InputStatisticsStore.dayKey()
+        anchorDay = dayKey
+        followsToday = dayKey == today
+        if range == .day {
+            selectedBucket = dayKey
+        } else {
+            range = .day
+            // `.onChange(of: range)` clears `selectedBucket`; re-apply after it runs.
+            DispatchQueue.main.async {
+                selectedBucket = dayKey
+            }
+        }
+    }
+
     private func valueFor(_ bucket: InputDashboardBucket, voice: Bool) -> Int {
         snapshot.days.values.reduce(0) { value, day in
             guard day.key >= bucket.start && day.key <= bucket.end else { return value }
@@ -504,6 +529,211 @@ struct InputDashboardView: View {
             formatter.dateFormat = "yyyy年M月"
             return formatter.string(from: start)
         }
+    }
+}
+
+private struct InputHeatmapCard: View {
+    let snapshot: InputStatisticsSnapshot
+    let onSelectDay: (Int) -> Void
+
+    @State private var selectedDay: Int?
+    @State private var gridWeeks: Int = Self.weeks(
+        forWidth: min(UIScreen.main.bounds.width, 620) - 40 - 36
+    )
+
+    private static let cell: CGFloat = 12
+    private static let spacing: CGFloat = 3
+    private static let weekdayWidth: CGFloat = 14
+    private static let monthRowHeight: CGFloat = 15
+    private static let gridHeight: CGFloat = monthRowHeight + 6 + cell * 7 + spacing * 6
+
+    private static var heatmapCalendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        calendar.firstWeekday = 2
+        calendar.minimumDaysInFirstWeek = 4
+        return calendar
+    }
+
+    private static func weeks(forWidth width: CGFloat) -> Int {
+        let raw = Int(floor((width - weekdayWidth + spacing) / (cell + spacing)))
+        return max(12, min(53, raw))
+    }
+
+    private static func color(for intensity: Int) -> Color {
+        switch intensity {
+        case 1: return InputDashboardPalette.accent.opacity(0.28)
+        case 2: return InputDashboardPalette.accent.opacity(0.5)
+        case 3: return InputDashboardPalette.accent.opacity(0.75)
+        case 4: return InputDashboardPalette.accent
+        default: return InputDashboardPalette.track
+        }
+    }
+
+    private var today: Int { InputStatisticsStore.dayKey() }
+
+    private var heatmap: InputStatisticsHeatmap {
+        InputStatisticsHeatmap(
+            days: snapshot.days,
+            endingOn: today,
+            weeks: gridWeeks,
+            calendar: Self.heatmapCalendar
+        )
+    }
+
+    var body: some View {
+        let heatmap = self.heatmap
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("近 \(gridWeeks) 周")
+                    .font(.system(.caption))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(heatmap.activeDays) 天有输入")
+                    .font(.system(.caption))
+                    .foregroundStyle(.secondary)
+            }
+
+            GeometryReader { geometry in
+                VStack(alignment: .leading, spacing: 6) {
+                    monthLabelsRow(heatmap: heatmap)
+                    heatmapGrid(heatmap: heatmap)
+                }
+                .onAppear {
+                    gridWeeks = Self.weeks(forWidth: geometry.size.width)
+                }
+                .onChange(of: geometry.size.width) { width in
+                    gridWeeks = Self.weeks(forWidth: width)
+                }
+            }
+            .frame(height: Self.gridHeight)
+
+            if let selectedDay {
+                selectedDayLine(dayKey: selectedDay)
+            }
+
+            HStack {
+                Text("最长连续 \(heatmap.longestStreak) 天 · 当前连续 \(heatmap.currentStreak) 天")
+                    .font(.system(.caption2))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                legendRow
+            }
+        }
+        .padding(18)
+        .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("写作频率，近\(gridWeeks)周，\(heatmap.activeDays)天有输入")
+    }
+
+    private func monthLabelsRow(heatmap: InputStatisticsHeatmap) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(heatmap.monthLabels, id: \.column) { label in
+                Text(label.text)
+                    .font(.system(.caption2))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .offset(x: Self.weekdayWidth + Self.spacing + CGFloat(label.column) * (Self.cell + Self.spacing))
+            }
+        }
+        .frame(height: Self.monthRowHeight)
+        .clipped()
+    }
+
+    private func heatmapGrid(heatmap: InputStatisticsHeatmap) -> some View {
+        HStack(alignment: .top, spacing: Self.spacing) {
+            VStack(spacing: Self.spacing) {
+                ForEach(0..<7, id: \.self) { row in
+                    if row == 0 {
+                        weekdayText("一")
+                    } else if row == 2 {
+                        weekdayText("三")
+                    } else if row == 4 {
+                        weekdayText("五")
+                    } else {
+                        Color.clear
+                            .frame(width: Self.weekdayWidth, height: Self.cell)
+                    }
+                }
+            }
+            ForEach(0..<heatmap.columns.count, id: \.self) { column in
+                VStack(spacing: Self.spacing) {
+                    ForEach(0..<7, id: \.self) { row in
+                        cellView(heatmap.columns[column][row])
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func weekdayText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(.caption2))
+            .foregroundStyle(.tertiary)
+            .frame(width: Self.weekdayWidth, height: Self.cell)
+    }
+
+    @ViewBuilder
+    private func cellView(_ cell: InputStatisticsHeatmap.Cell?) -> some View {
+        if let cell {
+            let isToday = cell.dayKey == today
+            let isSelected = cell.dayKey == selectedDay
+            Button {
+                selectedDay = cell.dayKey
+                onSelectDay(cell.dayKey)
+            } label: {
+                RoundedRectangle(cornerRadius: 2.5)
+                    .fill(Self.color(for: cell.intensity))
+                    .frame(width: Self.cell, height: Self.cell)
+                    .overlay {
+                        if isSelected {
+                            RoundedRectangle(cornerRadius: 2.5)
+                                .stroke(.primary, lineWidth: 1.5)
+                        } else if isToday {
+                            RoundedRectangle(cornerRadius: 2.5)
+                                .stroke(.primary.opacity(0.35), lineWidth: 1)
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .contentShape(Rectangle())
+            .accessibilityLabel("\(cell.dayKey / 100 % 100)月\(cell.dayKey % 100)日，\(cell.total.formatted()) 字")
+        } else {
+            Color.clear
+                .frame(width: Self.cell, height: Self.cell)
+        }
+    }
+
+    private func selectedDayLine(dayKey: Int) -> some View {
+        let dateText = "\(dayKey / 10_000)年\(dayKey / 100 % 100)月\(dayKey % 100)日"
+        let total = snapshot.days[dayKey]?.total ?? 0
+        let text = total > 0 ? "\(dateText) · \(total.formatted()) 字" : "\(dateText) · 无输入"
+        return Text(text)
+            .font(.system(.caption))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var legendRow: some View {
+        HStack(spacing: 3) {
+            Text("少")
+                .font(.system(.caption2))
+                .foregroundStyle(.tertiary)
+            ForEach(0..<5, id: \.self) { level in
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Self.color(for: level))
+                    .frame(width: 10, height: 10)
+            }
+            Text("多")
+                .font(.system(.caption2))
+                .foregroundStyle(.tertiary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("图例：少到多")
     }
 }
 
