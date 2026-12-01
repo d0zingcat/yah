@@ -33,23 +33,18 @@ private struct YahRootView: View {
 
     var body: some View {
         Group {
-            if showingSettings {
-                VoiceSetupView(
-                    incomingURL: incomingVoiceURL,
-                    onShowOnboarding: {
-                        onboardingCompleted = false
-                        incomingVoiceURL = nil
-                        showingSettings = false
-                    },
-                    onClose: {
-                        incomingVoiceURL = nil
-                        showingSettings = false
-                    }
-                )
-            } else if onboardingCompleted {
-                InputDashboardView(keyboardActivated: keyboardActivated) {
-                    showingSettings = true
+            if onboardingCompleted {
+                InputDashboardView(keyboardActivated: keyboardActivated, showSettings: $showingSettings) {
+                    VoiceSetupView(
+                        incomingURL: incomingVoiceURL,
+                        onShowOnboarding: {
+                            onboardingCompleted = false
+                            incomingVoiceURL = nil
+                            showingSettings = false
+                        }
+                    )
                 }
+                .transition(.opacity)
             } else {
                 YahKeyboardOnboarding(
                     keyboardActivated: keyboardActivated,
@@ -58,7 +53,12 @@ private struct YahRootView: View {
                         showingSettings = true
                     }
                 )
+                .transition(.opacity)
             }
+        }
+        .animation(.easeInOut(duration: 0.25), value: onboardingCompleted)
+        .onChange(of: showingSettings) { showing in
+            if !showing { incomingVoiceURL = nil }
         }
         .onAppear(perform: refreshKeyboardActivation)
         .onOpenURL { url in
@@ -275,6 +275,26 @@ private final class VoiceNotifications: NSObject, UIApplicationDelegate, UNUserN
     }
 }
 
+private struct SaveToastView: View {
+    let text: String
+    let succeeded: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: succeeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(succeeded ? .green : .red)
+            Text(text)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 @MainActor
 private struct VoiceSetupView: View {
     private enum Phase { case idle, requestingPermission, recording, transcribing }
@@ -337,21 +357,82 @@ private struct VoiceSetupView: View {
     @State private var startTask: Task<Void, Never>?
     @State private var saveSucceeded = false
     private let onShowOnboarding: () -> Void
-    private let onClose: () -> Void
+    private enum SaveState { case idle, saving, saved }
+    private struct SaveToast: Equatable {
+        let text: String
+        let succeeded: Bool
+    }
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var saveState = SaveState.idle
+    @State private var saveResetTask: Task<Void, Never>?
+    @State private var toast: SaveToast?
+    @State private var toastTask: Task<Void, Never>?
+    @State private var validationError: String?
+    @State private var validationSnapshot: VoiceConfiguration?
     private let incomingURL: URL?
 
     private var standbyStartTitle: String {
         standbyMinutes == 0 ? "准备单次听写" : "开启语音待机"
     }
 
-    init(incomingURL: URL? = nil, onShowOnboarding: @escaping () -> Void = {}, onClose: @escaping () -> Void = {}) {
+    init(incomingURL: URL? = nil, onShowOnboarding: @escaping () -> Void = {}) {
         self.incomingURL = incomingURL
         self.onShowOnboarding = onShowOnboarding
-        self.onClose = onClose
     }
 
     var body: some View {
-        NavigationStack {
+        form
+            .accessibilityHidden(handoffOverlay != nil)
+            .overlay(alignment: .top) {
+                if let toast {
+                    SaveToastView(text: toast.text, succeeded: toast.succeeded)
+                        .padding(.top, 8)
+                        .padding(.horizontal, 16)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                        .onTapGesture { dismissToast() }
+                }
+            }
+            .overlay {
+                if let handoffOverlay {
+                    StandbyHandoffOverlay(
+                        state: handoffOverlay,
+                        standbyMinutes: standbyMinutes,
+                        onStayInApp: {
+                            dismissStandbyReturn()
+                            VoiceHandoff.clearArmedStart(sessionID: standby.session?.id)
+                        },
+                        onEndStandby: { endStandby() }
+                    )
+                }
+            }
+    }
+
+    @ViewBuilder
+    private var saveButtonLabel: some View {
+        switch saveState {
+        case .idle:
+            Text("保存配置")
+        case .saving:
+            HStack(spacing: 8) {
+                ProgressView()
+                Text("保存配置")
+            }
+        case .saved:
+            savedLabel
+        }
+    }
+
+    @ViewBuilder
+    private var savedLabel: some View {
+        let label = Label("已保存", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+        if #available(iOS 17, *) {
+            label.symbolEffect(.bounce, value: saveState)
+        } else {
+            label
+        }
+    }
+
+    private var form: some View {
             Form {
                 Section {
                     Picker("语音待机时间", selection: $standbyMinutes) {
@@ -398,7 +479,7 @@ private struct VoiceSetupView: View {
                     }
                 }
 
-                Section("语音服务") {
+                Section {
                     Picker("服务商", selection: $configuration.provider) {
                         ForEach(VoiceConfiguration.Provider.allCases) { provider in
                             Text(provider.displayName).tag(provider)
@@ -423,11 +504,17 @@ private struct VoiceSetupView: View {
                             Text("整理标点、断句和重复表达。ElevenLabs 会加收润色费用。")
                         }
                     }
+                } header: {
+                    Text("语音服务")
+                } footer: {
+                    if let validationError {
+                        Text(validationError).foregroundStyle(.red)
+                    }
                 }
                 .disabled(phase != .idle)
 
                 Section {
-                    Button("保存配置") { saveConfiguration() }
+                    Button { saveConfiguration() } label: { saveButtonLabel }
                     Button("清除配置", role: .destructive) { clearConfiguration() }
                 } footer: {
                     Text("API Key 保存在此设备的 Keychain。转写时，录音和密钥都会发送到已保存的接口地址。")
@@ -445,7 +532,15 @@ private struct VoiceSetupView: View {
                 }
 
             }
-            .navigationTitle("YaH")
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.large)
+            .toolbar(.visible, for: .navigationBar)
+            .onChange(of: configuration) { value in
+                if let snapshot = validationSnapshot, value != snapshot {
+                    validationError = nil
+                    validationSnapshot = nil
+                }
+            }
             .task {
                 // Dismiss standby activities left by earlier versions.
                 if #available(iOS 16.2, *) {
@@ -484,6 +579,8 @@ private struct VoiceSetupView: View {
                 }
             }
             .onDisappear {
+                toastTask?.cancel()
+                saveResetTask?.cancel()
                 dismissStandbyReturn()
                 if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() }
             }
@@ -513,26 +610,6 @@ private struct VoiceSetupView: View {
                     recorder.fail()
                 }
             }
-        }
-        .toolbar {
-            ToolbarItem(placement: .navigationBarLeading) {
-                Button("完成", action: onClose)
-            }
-        }
-        .accessibilityHidden(handoffOverlay != nil)
-        .overlay {
-            if let handoffOverlay {
-                StandbyHandoffOverlay(
-                    state: handoffOverlay,
-                    standbyMinutes: standbyMinutes,
-                    onStayInApp: {
-                        dismissStandbyReturn()
-                        VoiceHandoff.clearArmedStart(sessionID: standby.session?.id)
-                    },
-                    onEndStandby: { endStandby() }
-                )
-            }
-        }
     }
 
     private func handleVoiceURL(_ url: URL) {
@@ -958,38 +1035,77 @@ private struct VoiceSetupView: View {
     }
 
     private func saveConfiguration() {
+        guard saveState == .idle else { return }
         configuration.endpoint = configuration.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
         configuration.apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         configuration.model = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
         configuration.language = configuration.language.trimmingCharacters(in: .whitespacesAndNewlines)
         guard configuration.hasValidEndpoint else {
-            show("请输入有效的 HTTPS 接口地址。", succeeded: false)
+            failSave("请输入有效的 HTTPS 接口地址。")
             return
         }
         guard !configuration.apiKey.isEmpty else {
-            show("请输入 ElevenLabs API Key。", succeeded: false)
+            failSave("请输入 ElevenLabs API Key。")
             return
         }
         guard !configuration.model.isEmpty else {
-            show("请输入转写模型。", succeeded: false)
+            failSave("请输入转写模型。")
             return
         }
+        validationError = nil
+        saveResetTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.15)) { saveState = .saving }
         do {
             try VoiceConfigurationStore.save(configuration)
-            show("配置已保存。", succeeded: true)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            withAnimation(.spring()) { saveState = .saved }
+            presentToast("配置已保存。", succeeded: true)
+            saveResetTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring()) { saveState = .idle }
+            }
         } catch {
-            show(error.localizedDescription, succeeded: false)
+            withAnimation(.easeInOut(duration: 0.15)) { saveState = .idle }
+            failSave(error.localizedDescription)
         }
+    }
+
+    private func failSave(_ text: String) {
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+        validationSnapshot = configuration
+        validationError = text
+        presentToast(text, succeeded: false)
     }
 
     private func clearConfiguration() {
         do {
             try VoiceConfigurationStore.remove()
             configuration = .defaults
-            show("语音配置已清除。", succeeded: true)
+            validationError = nil
+            UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            presentToast("语音配置已清除。", succeeded: true)
         } catch {
-            show(error.localizedDescription, succeeded: false)
+            failSave(error.localizedDescription)
         }
+    }
+
+    private func presentToast(_ text: String, succeeded: Bool) {
+        toastTask?.cancel()
+        withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.4, dampingFraction: 0.85)) {
+            toast = SaveToast(text: text, succeeded: succeeded)
+        }
+        UIAccessibility.post(notification: .announcement, argument: text)
+        toastTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            dismissToast()
+        }
+    }
+
+    private func dismissToast() {
+        toastTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.25)) { toast = nil }
     }
 
     private func show(_ text: String, succeeded: Bool) {

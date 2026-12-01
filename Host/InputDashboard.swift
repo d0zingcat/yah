@@ -44,10 +44,17 @@ private struct InputDashboardBucket: Identifiable {
     var id: Int { start }
 }
 
-struct InputDashboardView: View {
+struct InputDashboardView<Settings: View>: View {
     @Environment(\.scenePhase) private var scenePhase
     let keyboardActivated: Bool
-    let onOpenSettings: () -> Void
+    @Binding var showSettings: Bool
+    private let settings: Settings
+
+    init(keyboardActivated: Bool, showSettings: Binding<Bool>, @ViewBuilder settings: () -> Settings) {
+        self.keyboardActivated = keyboardActivated
+        self._showSettings = showSettings
+        self.settings = settings()
+    }
 
     @State private var snapshot = InputStatisticsSnapshot.empty
     @State private var loadError: String?
@@ -155,6 +162,10 @@ struct InputDashboardView: View {
             }
             .background(InputDashboardPalette.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("输入统计")
+            .navigationDestination(isPresented: $showSettings) {
+                settings
+            }
             .navigationDestination(isPresented: $showLevel) {
                 InputLevelView(snapshot: snapshot)
             }
@@ -215,7 +226,7 @@ struct InputDashboardView: View {
                     .font(.system(.body))
                     .foregroundStyle(.primary)
                 Spacer()
-                Button(action: onOpenSettings) {
+                Button { showSettings = true } label: {
                     HStack(spacing: 6) {
                         Text("语音与方案")
                             .foregroundStyle(.secondary)
