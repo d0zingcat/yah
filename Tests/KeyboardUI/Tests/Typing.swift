@@ -20,10 +20,7 @@ final class Typing: KeyboardUITest {
     }
 
     func testNineKeyBackspaceRepeat() {
-        tap("keyboard-settings-toggle")
-        host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输入方案")).firstMatch.tap()
-        tap("九宫格")
-        tap("完成")
+        selectScheme("九宫格")
         tap("英")
         type("abcdefghij")
         tap("中")
@@ -80,13 +77,16 @@ final class Typing: KeyboardUITest {
         let candidate = host.buttons["你"].firstMatch
         XCTAssertTrue(candidate.waitForExistence(timeout: 3), host.debugDescription)
         XCTAssertFalse(host.buttons["分词"].exists)
-        XCTAssertLessThanOrEqual(candidate.frame.minX, host.buttons["q"].frame.minX + 6)
-        XCTAssertGreaterThanOrEqual(candidate.frame.height, 28)
-        XCTAssertLessThanOrEqual(candidate.frame.height, 36)
+        // The candidate starts at the combined four-point toolbar and header margins.
+        XCTAssertEqual(candidate.frame.minX - host.buttons["q"].frame.minX, 8, accuracy: 1)
+        let spelling = host.staticTexts["ni"]
+        XCTAssertTrue(spelling.exists)
+        // The standard toolbar reserves 54 points for spelling and candidates.
+        XCTAssertGreaterThanOrEqual(candidate.frame.height, 36)
+        XCTAssertEqual(candidate.frame.height + spelling.frame.height, 54, accuracy: 1)
         candidate.tap()
 
-        tap("全拼")
-        tap("九宫格")
+        selectScheme("九宫格")
         let separator = host.buttons.matching(identifier: "分词")
         XCTAssertTrue(separator.firstMatch.waitForExistence(timeout: 3))
         tap("ABC")

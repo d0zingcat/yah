@@ -5,8 +5,7 @@ final class ReturnCommit: KeyboardUITest {
         var expected = ""
         for mode in ["全拼", "小鹤双拼", "自然码双拼"] {
             if mode != "全拼" {
-                tap(mode == "小鹤双拼" ? "全拼" : "小鹤双拼")
-                tap(mode)
+                selectScheme(mode)
             }
             for input in ["nihao", "hello", "paseo"] {
                 type(input)
@@ -41,14 +40,12 @@ final class ReturnCommit: KeyboardUITest {
     }
 
     func testReturnConfirmsNineKeyAndUnicodeCode() {
-        tap("全拼")
-        tap("九宫格")
+        selectScheme("九宫格")
         for key in ["MNO", "GHI", "GHI", "ABC", "MNO"] { tap(key) }
         tap("回车")
         XCTAssertEqual(field.value as? String, "你好")
-        XCTAssertTrue(host.buttons["九宫格"].exists)
-        tap("九宫格")
-        tap("全拼")
+        XCTAssertTrue(host.buttons["MNO"].exists)
+        selectScheme("全拼")
         for key in ["Shift", "U", "123", "4", "ABC", "e", "123", "2", "ABC", "d"] { tap(key) }
         tap("回车")
         XCTAssertEqual(field.value as? String, "你好中")

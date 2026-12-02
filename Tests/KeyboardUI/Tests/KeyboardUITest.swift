@@ -24,12 +24,32 @@ class KeyboardUITest: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 4), "Add YaH under Settings → General → Keyboard → Keyboards and select it in the host.")
         // A previous test or manual run may have left another scheme or region selected.
         settings.tap()
-        host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输入方案")).firstMatch.tap()
+        openKeyboardSetting("输入方案")
         tap("全拼")
         tap("返回")
-        host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "输出字形")).firstMatch.tap()
+        openKeyboardSetting("输出字形")
         tap("简体")
         tap("完成")
+    }
+
+    func selectScheme(_ name: String) {
+        tap("keyboard-settings-toggle")
+        openKeyboardSetting("输入方案")
+        tap(name)
+        tap("完成")
+    }
+
+    func selectOutputForm(_ name: String) {
+        tap("keyboard-settings-toggle")
+        openKeyboardSetting("输出字形")
+        tap(name)
+        tap("完成")
+    }
+
+    private func openKeyboardSetting(_ name: String) {
+        let tile = host.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(tile.waitForExistence(timeout: 3), name)
+        tile.tap()
     }
 
     func tap(_ label: String) {
