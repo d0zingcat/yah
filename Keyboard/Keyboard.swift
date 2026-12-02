@@ -346,12 +346,14 @@ final class KeyboardController: UIInputViewController {
         }
     }
 
-    private var nineKeys: Bool { communityID == nil && scheme == .nine && !english && page == .letters }
+    private var secureEntry: Bool { textDocumentProxy.isSecureTextEntry ?? false }
+    private var nineKeys: Bool { communityID == nil && scheme == .nine && !english && page == .letters && !secureEntry }
     private let groups = ["ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"]
     private var english = false
     private var page: KeyPage = .letters
     private var shifted = false
     private var field: UIKeyboardType?
+    private var fieldIsSecure = false
     private var document: UUID?
     private var enterKey: UIButton?
 
@@ -849,7 +851,7 @@ final class KeyboardController: UIInputViewController {
             composition.clear()
             // Reloading stabledb recreates the Rime sessions. Restore pending keystrokes
             // when the keyboard is returning to the same input field.
-            if let document, document == currentDocumentID {
+            if !secureEntry, let document, document == currentDocumentID {
                 for letter in previousSpelling { composition.append(letter) }
             }
         }
@@ -900,10 +902,17 @@ final class KeyboardController: UIInputViewController {
     private func updateField() {
         let kind = textDocumentProxy.keyboardType ?? .default
         let id = currentDocumentID
-        if field != kind || document != id {
+        let secure = secureEntry
+        // Secure can toggle on the same document (e.g. show/hide password), so it
+        // must be part of the field identity: pending pinyin is dropped, never
+        // carried into (or committed into) a password field, and the layout is
+        // rebuilt because nine-key and flick-letter keys depend on it.
+        if field != kind || document != id || fieldIsSecure != secure {
             updateVoiceHandoff()
             composition.clear()
+            edgeTouches.removeAll()
             field = kind
+            fieldIsSecure = secure
             document = id
             english = [.emailAddress, .URL, .asciiCapable].contains(kind)
             page = isNumericField ? .numbers : .letters
@@ -1137,7 +1146,7 @@ final class KeyboardController: UIInputViewController {
                     }
                     continue
                 }
-                if communityID == nil && !english && !shifted && hasLetters && key.isLetter {
+                if communityID == nil && !english && !shifted && !secureEntry && hasLetters && key.isLetter {
                     let cap = letterButton(title: String(key), code: key)
                     addFlickSymbol(to: cap, letter: key)
                     keysRow.addArrangedSubview(cap)
@@ -1145,9 +1154,11 @@ final class KeyboardController: UIInputViewController {
                 }
                 let value = shifted && hasLetters ? String(key).uppercased() : String(key)
                 let cap = button(value, style: .letter, previewsLetter: hasLetters && key.isLetter) { keyboard in
-                    if hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
+                    // Password and other secure fields take every keystroke literally:
+                    // pinyin composition and Rime lookups never run there.
+                    if !keyboard.secureEntry, hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
                         if let commit = keyboard.composition.appendCommunity(Character(value)) { keyboard.commitTypedText(commit) }
-                    } else if hasLetters && !keyboard.english && key.isLetter {
+                    } else if !keyboard.secureEntry, hasLetters && !keyboard.english && key.isLetter {
                         keyboard.composition.append(key)
                     } else {
                         keyboard.insertLiteral(value)
@@ -1290,6 +1301,8 @@ final class KeyboardController: UIInputViewController {
         if title.count == 1 { configurePreview(for: cap, title: title) }
         cap.addAction(UIAction { [weak self, weak cap] _ in
             guard let self, let cap else { return }
+            // A layout built before the field became secure must not start a composition.
+            if secureEntry { commitTypedText(String(code)); return }
             let prefix = composition.spelling
             composition.append(code)
             if let point = cap.takeNeighbourPoint(), let adjacent = letterKeys.first(where: { other in
@@ -1351,7 +1364,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func insertLiteral(_ text: String) {
-        if text.count == 1, let key = text.first, acceptsCodeCharacter(key) {
+        if !secureEntry, text.count == 1, let key = text.first, acceptsCodeCharacter(key) {
             if let commit = composition.appendCommunity(key) { commitTypedText(commit) }
         } else {
             finishComposition()
@@ -1361,10 +1374,17 @@ final class KeyboardController: UIInputViewController {
 
     private func commitTypedText(_ text: String) {
         textDocumentProxy.insertText(text)
-        InputStatisticsStore.record(text, as: .typed)
+        // Do not count characters typed into secure fields.
+        if !secureEntry { InputStatisticsStore.record(text, as: .typed) }
     }
 
     private func finishComposition(allowRawFallback: Bool = true) {
+        // Never commit a pending composition into a secure field; drop it.
+        if secureEntry {
+            composition.clear()
+            edgeTouches.removeAll()
+            return
+        }
         while !composition.spelling.isEmpty {
             let pending = composition.spelling
             let preview = composition.displaySpelling
@@ -1879,6 +1899,12 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func refresh() {
+        // Enforce the secure-field invariant on every refresh, even if the
+        // layout was built before the field became secure.
+        if secureEntry, !composition.spelling.isEmpty {
+            composition.clear()
+            edgeTouches.removeAll()
+        }
         // The expanded panel keeps the order and absolute indices of the rows already on screen.
         if candidatePanel.isHidden { updateContextualOrder() }
         if composition.spelling.isEmpty { closeCandidates() } else { closeSettings() }
