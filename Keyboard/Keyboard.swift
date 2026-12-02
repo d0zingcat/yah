@@ -28,6 +28,61 @@ private struct KeyboardVoiceLink: View {
     }
 }
 
+@MainActor
+private final class KeyboardVoiceRefresh {
+    private static let activeInterval: TimeInterval = 0.1
+    private static let idleInterval: TimeInterval = 1
+
+    private let refresh: () -> Void
+    private var stateToken: Int32?
+    private var timer: Timer?
+    private var running = false
+
+    init(refresh: @escaping () -> Void) {
+        self.refresh = refresh
+    }
+
+    deinit {
+        timer?.invalidate()
+        if let stateToken { notify_cancel(stateToken) }
+    }
+
+    func start() {
+        guard !running else { return }
+        running = true
+        var token: Int32 = 0
+        if notify_register_dispatch(VoiceHandoff.stateNotification, &token, .main, { [weak self] token in
+            guard let self, self.stateToken == token else { return }
+            self.refresh()
+        }) == NOTIFY_STATUS_OK {
+            stateToken = token
+        }
+    }
+
+    func stop() {
+        running = false
+        timer?.invalidate()
+        timer = nil
+        if let stateToken { notify_cancel(stateToken) }
+        stateToken = nil
+    }
+
+    func schedule(active: Bool, messageExpires: Date? = nil) {
+        guard running else { return }
+        let interval = active ? Self.activeInterval : Self.idleInterval
+        let remaining = messageExpires?.timeIntervalSinceNow ?? interval
+        let delay = min(interval, max(Self.activeInterval, remaining))
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] timer in
+            Task { @MainActor in
+                guard let self, self.timer === timer else { return }
+                self.timer = nil
+                self.refresh()
+            }
+        }
+    }
+}
+
 @objc(KeyboardController)
 final class KeyboardController: UIInputViewController {
     private var composition = Composition()
@@ -55,9 +110,9 @@ final class KeyboardController: UIInputViewController {
     private let spelling = UILabel()
 
     private let voicePanel = KeyboardVoicePanel()
-    private var voiceTimer: Timer?
+    private lazy var voiceRefresh = KeyboardVoiceRefresh { [weak self] in self?.updateVoiceHandoff() }
     private var backspaceTimer: Timer?
-    private var voiceStateToken: Int32?
+    private var isSecureField = false
     private var waitingForVoice: (recording: UUID, document: UUID)?
     private var startingVoice: (recording: UUID, document: UUID, expires: Date)?
     private var retryingVoice: (recording: UUID, document: UUID?, until: Date)?
@@ -92,7 +147,6 @@ final class KeyboardController: UIInputViewController {
 
     deinit {
         backspaceTimer?.invalidate()
-        if let token = voiceStateToken { notify_cancel(token) }
     }
 
     private func startStandbyDictation(in standby: VoiceHandoff.Standby, document source: UUID, refreshUI: Bool = true) -> Bool {
@@ -214,6 +268,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func scheduleVoiceLaunchCheck() {
+        voiceRefresh.schedule(active: true)
         voiceLaunchCheck?.cancel()
         voiceLaunchCheck = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -785,6 +840,13 @@ final class KeyboardController: UIInputViewController {
             rows.isHidden = !candidatePanel.isHidden || !settingsPanel.isHidden
         }
 
+        // Preview freshness and in-flight commands need a short fallback. Idle
+        // standby uses the slow fallback, with Darwin notifications waking it immediately.
+        let needsFastRefresh = session != nil || standbyLaunch != nil || startingVoice != nil
+            || retryingVoice != nil || stoppingVoice != nil || endingStandby != nil
+            || resultWaitBegan != nil
+        voiceRefresh.schedule(active: needsFastRefresh, messageExpires: voiceMessage?.until)
+
         // A newer result from another field can replace the shared latest pointer.
         // Scan the extension's opaque origin IDs only on a field or result change.
         if let document, viewIfLoaded?.window != nil,
@@ -822,17 +884,7 @@ final class KeyboardController: UIInputViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         lastDeliveryLookup = nil
-        if let token = voiceStateToken { notify_cancel(token); voiceStateToken = nil }
-        var stateToken: Int32 = 0
-        if notify_register_dispatch(VoiceHandoff.stateNotification, &stateToken, .main, { [weak self] _ in
-            self?.updateVoiceHandoff()
-        }) == NOTIFY_STATUS_OK {
-            voiceStateToken = stateToken
-        }
-        voiceTimer?.invalidate()
-        voiceTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.updateVoiceHandoff() }
-        }
+        voiceRefresh.start()
         let sharedDefaults = UserDefaults(suiteName: "group.local.yah.voice")
         let sharedRevision = sharedDefaults?.integer(forKey: "schemeSelectionRevision") ?? 0
         if let shared = sharedDefaults?.string(forKey: "scheme"),
@@ -887,9 +939,7 @@ final class KeyboardController: UIInputViewController {
         closeSettings()
         voiceLaunchCheck?.cancel()
         voiceLaunchCheck = nil
-        voiceTimer?.invalidate()
-        voiceTimer = nil
-        if let token = voiceStateToken { notify_cancel(token); voiceStateToken = nil }
+        voiceRefresh.stop()
         voicePanel.hide()
     }
 
@@ -907,8 +957,13 @@ final class KeyboardController: UIInputViewController {
     private func updateField() {
         let kind = textDocumentProxy.keyboardType ?? .default
         let id = currentDocumentID
-        if field != kind || document != id {
+        let secure = textDocumentProxy.isSecureTextEntry == true
+        let fieldChanged = field != kind || document != id
+        if fieldChanged || isSecureField != secure {
+            isSecureField = secure
             updateVoiceHandoff()
+        }
+        if fieldChanged {
             composition.clear()
             field = kind
             document = id
