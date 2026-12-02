@@ -10,15 +10,16 @@ enum L10n {
 
         func resolved(using preferredLanguages: [String]) -> Self {
             guard self == .system else { return self }
-            for identifier in preferredLanguages {
-                let language = identifier.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first
-                switch language {
-                case "zh", "yue": return .simplifiedChinese
-                case "en": return .english
-                default: continue
-                }
+            return preferredLanguages.lazy.compactMap(Self.matching).first ?? .english
+        }
+
+        fileprivate static func matching(_ identifier: String) -> Self? {
+            let language = identifier.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first
+            switch language {
+            case "zh", "yue": return .simplifiedChinese
+            case "en": return .english
+            default: return nil
             }
-            return .english
         }
     }
 
@@ -41,10 +42,15 @@ enum L10n {
         preference.resolved(using: Locale.preferredLanguages)
     }
 
-    static var locale: Locale { Locale(identifier: language.rawValue) }
+    static var locale: Locale { locale(for: preference) }
 
     static func locale(for preference: Language) -> Locale {
-        Locale(identifier: preference.resolved(using: Locale.preferredLanguages).rawValue)
+        let language = preference.resolved(using: Locale.preferredLanguages)
+        let systemLocale = Locale.current
+        if preference == .system, Language.matching(systemLocale.identifier) == language {
+            return systemLocale
+        }
+        return Locale(identifier: language.rawValue)
     }
 
     static func text(_ zh: @autoclosure () -> String, _ en: @autoclosure () -> String) -> String {

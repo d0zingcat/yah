@@ -63,18 +63,16 @@ final class VoiceUI: KeyboardUITest {
         let start = localizedElement(app.buttons, "开启语音待机", "Start dictation standby")
         if start.waitForExistence(timeout: 1) { return }
 
-        if #available(iOS 16.4, *) {
-            app.open(URL(string: "dev.d0zingcat.yah.voice://settings")!)
+        let skipOnboarding = localizedElement(app.buttons, "稍后进入 YaH 设置", "Skip to YaH settings")
+        let finishOnboarding = localizedElement(app.buttons, "进入 YaH 主设置页", "Open YaH settings")
+        if skipOnboarding.exists {
+            skipOnboarding.tap()
+        } else if finishOnboarding.exists {
+            finishOnboarding.tap()
         } else {
-            let skipOnboarding = localizedElement(app.buttons, "稍后进入 YaH 设置", "Skip to YaH settings")
-            let finishOnboarding = localizedElement(app.buttons, "进入 YaH 主设置页", "Open YaH settings")
-            if skipOnboarding.waitForExistence(timeout: 2) {
-                skipOnboarding.tap()
-            } else if finishOnboarding.exists {
-                finishOnboarding.tap()
-            } else {
-                app.buttons["open-input-settings"].tap()
-            }
+            let settings = app.buttons["open-input-settings"]
+            XCTAssertTrue(settings.waitForExistence(timeout: 4), app.debugDescription)
+            settings.tap()
         }
         XCTAssertTrue(start.waitForExistence(timeout: 4), app.debugDescription)
     }

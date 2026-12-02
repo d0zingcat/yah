@@ -103,6 +103,10 @@ final class KeyboardController: UIInputViewController {
         insertVoice.accessibilityLabel = insertTitle
         voiceRetry.configuration?.title = L10n.text("重试", "Retry")
         voiceRetry.accessibilityLabel = L10n.text("重试同一段录音", "Retry This Recording")
+        let speechLanguage = L10n.language.rawValue
+        for control in [settingsButton, expandCandidates, insertVoice, voiceRetry, voiceStatus] as [UIView] {
+            control.accessibilityLanguage = speechLanguage
+        }
         voicePanel.refreshDisplayLanguage()
         candidatePanel.refreshDisplayLanguage()
         return true
@@ -1098,6 +1102,7 @@ final class KeyboardController: UIInputViewController {
         for symbol in shortcuts {
             let cap = button(symbol) { $0.insertLiteral(symbol) }
             cap.accessibilityLabel = L10n.text("快捷符号 \(symbol)", "Quick Symbol \(symbol)")
+            cap.accessibilityLanguage = L10n.language.rawValue
             cap.accessibilityIdentifier = "quick-punctuation-\(symbol)"
             // These buttons share the available width, like the keys below them.
             cap.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1111,6 +1116,7 @@ final class KeyboardController: UIInputViewController {
         close.setContentHuggingPriority(.defaultLow, for: .horizontal)
         close.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         close.accessibilityLabel = L10n.text("关闭数字和符号键盘", "Close Numbers and Symbols")
+        close.accessibilityLanguage = L10n.language.rawValue
         close.accessibilityIdentifier = "close-quick-punctuation"
         quickPunctuation.addArrangedSubview(close)
     }
@@ -1591,6 +1597,7 @@ final class KeyboardController: UIInputViewController {
         }
         config.background.backgroundColor = color
         key.configuration = config
+        if !style.isCandidate { key.accessibilityLanguage = L10n.language.rawValue }
         key.titleLabel?.adjustsFontSizeToFitWidth = true
         key.titleLabel?.minimumScaleFactor = 0.75
         key.addTarget(self, action: #selector(playKeyFeedback), for: .touchUpInside)
@@ -1780,7 +1787,12 @@ final class KeyboardController: UIInputViewController {
                 if let text = keyboard.composition.selectNative(at: 0) { keyboard.commitTypedText(text) }
             }
             choice.configuration?.baseForegroundColor = .systemIndigo
-            choice.accessibilityLabel = L10n.text("纠错候选，", "Correction, ") + match.word
+            let label = NSMutableAttributedString(
+                string: L10n.text("纠错候选，", "Correction, "),
+                attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
+            )
+            label.append(NSAttributedString(string: match.word))
+            choice.accessibilityAttributedLabel = label
             return choice
         }
     }
@@ -1976,7 +1988,10 @@ final class KeyboardController: UIInputViewController {
                 if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
             }
             if i == 0 {
-                choice.accessibilityValue = L10n.text("首选", "Preferred")
+                choice.accessibilityAttributedValue = NSAttributedString(
+                    string: L10n.text("首选", "Preferred"),
+                    attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
+                )
                 choice.accessibilityIdentifier = "candidate-strip-preferred-word:\(word)"
             } else {
                 choice.accessibilityIdentifier = "candidate-strip-first-page-word:\(i):\(word)"
@@ -2350,6 +2365,10 @@ private final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
 
     func refreshDisplayLanguage() {
         cancelButton.accessibilityLabel = L10n.text("取消录音", "Cancel Recording")
+        let speechLanguage = L10n.language.rawValue
+        cancelButton.accessibilityLanguage = speechLanguage
+        permissionButton.accessibilityLanguage = speechLanguage
+        permissionCancelButton.accessibilityLanguage = speechLanguage
         permissionButton.setTitle(L10n.text("立即开启", "Enable"), for: .normal)
         permissionCancelButton.setTitle(L10n.text("取消", "Cancel"), for: .normal)
     }

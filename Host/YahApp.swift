@@ -394,10 +394,10 @@ private struct VoiceSetupView: View {
     @State private var validationSnapshot: VoiceConfiguration?
     private let incomingURL: URL?
 
-    private var standbyStartTitle: String {
+    private var standbyStartTitle: StatusMessage {
         standbyMinutes == 0
-            ? L10n.text("准备单次听写", "Prepare one recording")
-            : L10n.text("开启语音待机", "Start dictation standby")
+            ? .init("准备单次听写", "Prepare one recording")
+            : .init("开启语音待机", "Start dictation standby")
     }
 
     init(interfaceLanguage: Binding<L10n.Language>, incomingURL: URL? = nil,
@@ -502,7 +502,7 @@ private struct VoiceSetupView: View {
                         } label: {
                             Label(enablingStandby
                                 ? L10n.text("正在准备麦克风…", "Preparing the microphone…")
-                                : standbyStartTitle, systemImage: "mic")
+                                : standbyStartTitle.render(), systemImage: "mic")
                         }
                         .disabled(phase != .idle || enablingStandby)
                         Text(L10n.text("先在系统设置 → 通用 → 键盘 → 键盘 → YaH 中开启「允许完全访问」。待机时仅在后台保活且不占用麦克风；只有在键盘上点开始后才会亮起橙点录音，录完即熄灭。", "Turn on Allow Full Access in Settings → General → Keyboard → Keyboards → YaH. Standby keeps YaH available in the background. The microphone and orange indicator are active only while recording."))
@@ -700,8 +700,10 @@ private struct VoiceSetupView: View {
                 consumeStandbyLaunch()
             } else if phase == .idle {
                 if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
+                let title = standbyStartTitle
                 show(.init {
-                    L10n.text("首次使用，请点「\(standbyStartTitle)」。", "Tap “\(standbyStartTitle)” to get set up.")
+                    let buttonTitle = title.render()
+                    return L10n.text("首次使用，请点「\(buttonTitle)」。", "Tap “\(buttonTitle)” to get set up.")
                 }, succeeded: true)
             }
             return
@@ -711,9 +713,11 @@ private struct VoiceSetupView: View {
             voiceLaunch.request = UUID()
             consumeVoiceLaunch()
         } else if phase == .idle {
+            let title = standbyStartTitle
             show(.init {
-                L10n.text("首次使用，请点「\(standbyStartTitle)」。下次可直接点键盘麦克风。",
-                          "Tap “\(standbyStartTitle)” to get set up. Next time, you can tap the keyboard microphone directly.")
+                let buttonTitle = title.render()
+                return L10n.text("首次使用，请点「\(buttonTitle)」。下次可直接点键盘麦克风。",
+                                 "Tap “\(buttonTitle)” to get set up. Next time, you can tap the keyboard microphone directly.")
             }, succeeded: true)
         }
     }

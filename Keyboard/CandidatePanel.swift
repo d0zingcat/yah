@@ -59,6 +59,7 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
             lengths.setTitle(title, forSegmentAt: index)
         }
         lengths.accessibilityLabel = L10n.text("按候选字数筛选", "Filter Candidates by Length")
+        lengths.accessibilityLanguage = L10n.language.rawValue
         empty.text = L10n.text("没有符合字数的候选", "No candidates of this length")
         if !isHidden {
             words.collectionViewLayout.invalidateLayout()
@@ -139,6 +140,7 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
         cell.isAccessibilityElement = true
         cell.accessibilityTraits = .button
         cell.accessibilityLabel = title
+        cell.accessibilityLanguage = isWord ? nil : L10n.language.rawValue
         cell.accessibilityIdentifier = isWord ? "candidate-grid-word" : "candidate-grid-more"
         return cell
     }
