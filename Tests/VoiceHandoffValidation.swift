@@ -16,6 +16,10 @@ enum VoiceHandoffValidation {
             }
             return
         }
+        if CommandLine.arguments.contains("--hold-log-lock") {
+            try holdLogLock()
+            return
+        }
         if ProcessInfo.processInfo.environment["YAH_VOICE_VALIDATION_DIRECTORY"] == nil {
             let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -28,6 +32,7 @@ enum VoiceHandoffValidation {
         let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAH_VOICE_VALIDATION_DIRECTORY"]!)
         try validateHandoff(at: root)
         try validateDiagnostics(at: root)
+        try validateLockTimeout(at: root)
         print("Voice handoff and cross-process log validation passed.")
     }
 
@@ -119,6 +124,41 @@ enum VoiceHandoffValidation {
         precondition(boundedLog.utf8.count <= 65_536 && boundedLog.hasSuffix(largeMessage + "\n"))
         VoiceDebugLog.clear()
         precondition(VoiceDebugLog.read().isEmpty)
+    }
+
+    private static func validateLockTimeout(at root: URL) throws {
+        VoiceDebugLog.warning("validation", "before contention")
+        let holder = try launch(in: root, arguments: ["--hold-log-lock"])
+        defer { if holder.isRunning { holder.terminate() } }
+        let ready = root.appendingPathComponent("lock-holder-ready")
+        let deadline = DispatchTime.now() + .seconds(3)
+        while !FileManager.default.fileExists(atPath: ready.path) {
+            precondition(holder.isRunning && DispatchTime.now() < deadline, "Log lock holder did not start")
+            usleep(1_000)
+        }
+
+        let started = DispatchTime.now().uptimeNanoseconds
+        VoiceDebugLog.warning("validation", "while locked")
+        let elapsed = DispatchTime.now().uptimeNanoseconds - started
+        precondition(elapsed < 250_000_000, "Optional logging blocked on another process")
+        precondition(holder.isRunning)
+        holder.terminate()
+        holder.waitUntilExit()
+
+        let log = VoiceDebugLog.read()
+        precondition(log.contains("before contention") && !log.contains("while locked"))
+        VoiceDebugLog.warning("validation", "after contention")
+        precondition(VoiceDebugLog.read().contains("after contention"))
+    }
+
+    private static func holdLogLock() throws {
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAH_VOICE_VALIDATION_DIRECTORY"]!)
+        let lock = root.appendingPathComponent("voice-debug.lock")
+        let fd = open(lock.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        precondition(fd >= 0 && flock(fd, LOCK_EX) == 0)
+        defer { close(fd) }
+        try Data().write(to: root.appendingPathComponent("lock-holder-ready"))
+        sleep(3)
     }
 
     private static func launch(in directory: URL, arguments: [String]) throws -> Process {

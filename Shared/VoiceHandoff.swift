@@ -657,7 +657,6 @@ enum VoiceDebugLog {
 
     private static let levelKey = "voiceDebugLogLevel"
     private static let maxBytes = 65_536
-    private static let lock = NSLock()
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
@@ -680,14 +679,19 @@ enum VoiceDebugLog {
 
     // Keep the lock file separate from the log because atomic writes replace the log inode.
     private static func withLogLock<T>(_ mode: Int32, _ work: (URL) -> T) -> T? {
-        lock.lock()
-        defer { lock.unlock() }
         guard let directory = voiceContainer() else { return nil }
         let lockURL = directory.appendingPathComponent("voice-debug.lock")
         let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
-        guard flock(fd, mode) == 0 else { return nil }
+        // A suspended process can retain the lock while the keyboard is active.
+        let deadline = DispatchTime.now() + .milliseconds(25)
+        while flock(fd, mode | LOCK_NB) != 0 {
+            let failure = errno
+            guard failure == EWOULDBLOCK || failure == EINTR else { return nil }
+            usleep(100)
+            guard DispatchTime.now() < deadline else { return nil }
+        }
         defer { flock(fd, LOCK_UN) }
         return work(directory.appendingPathComponent("voice-debug.log"))
     }
