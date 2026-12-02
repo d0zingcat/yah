@@ -66,10 +66,6 @@ final class HostAppObserver: NSObject {
         continuation.resume(returning: host)
     }
 
-    func recordExternal(_ bundleID: String) {
-        record(bundleID)
-    }
-
     private func record(_ bundleID: String) {
         guard Self.isAcceptable(bundleID) else { return }
         entries.append((bundleID, Date()))
