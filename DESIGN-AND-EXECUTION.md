@@ -9,6 +9,7 @@
 | macOS 输入法 | [main.swift](Mac/main.swift) 用 InputMethodKit 接收物理按键，显示组字和候选，将确认的文字交给客户端。数字键选候选，空格确认首选，回车提交原始按键或完成已选片段，Page Up / Page Down 翻页。 |
 | 共享组字与词库 | [Composition.swift](Shared/Composition.swift) 管理拼音、已选片段及撤回。[RimeSession.swift](Shared/RimeSession.swift) 封装 librime 会话。[RimeData](Shared/RimeData) 提供随包预部署数据。[SchemeImporter.swift](Host/SchemeImporter.swift) 在主应用部署导入的方案，键盘读取导入结果。更新词库时按 README 的部署步骤操作。 |
 | 输入统计 | [InputDashboard.swift](Host/InputDashboard.swift) 展示日、周、月统计和输入等级。[InputStatistics.swift](Shared/InputStatistics.swift) 在 SQLite 中按设备本地日期存储手打与语音的提交字数。每个非空白 Swift `Character` 计一字，退格不扣减，听写在成功领取最终结果并上屏后计数。 |
+| 界面语言 | [Localization.swift](Shared/Localization.swift) 解析跟随系统、简体中文和英文选项。主应用写入 App Group 偏好，键盘显示时读取最新选项。 |
 
 ## iOS 听写的进程与状态
 
@@ -16,6 +17,8 @@
 2. **采音。** 主应用持有音频会话。待机模式可选仅单次、3 分钟或 10 分钟。单次模式在一段录完后结束，连续模式在有效会话内可逐段录音。主应用默认通过 `AVAudioEngine` 和 `AVAudioApplication.setInputMuted` 在各段之间静音。各段音频保留在主应用侧，结束待机、会话到期或锁屏导致受保护数据不可用时释放音频资源。
 3. **交接。** [VoiceHandoff.swift](Shared/VoiceHandoff.swift) 在 App Group `group.local.yah.voice` 内保存有时效的待机、录音、命令、结果和重试标识，并用 Darwin 通知传递状态变化及停止、取消信号。键盘记录发起录音的文档标识，自动回填前检查目标输入框并领取结果，防止同一结果重复上屏。录音波形属于进行中的反馈，最终文字由转写完成后交付。
 4. **转写。** [VoiceConfiguration.swift](Shared/VoiceConfiguration.swift) 通过共享 Keychain 保存服务配置，[VoiceTranscription.swift](Shared/VoiceTranscription.swift) 使用配置的 ElevenLabs HTTPS 端点。转写失败时，若录音仍在有效期内，可重试同一段。用户也可以在主应用单独录音，编辑、复制或主动送到键盘。
+
+主应用的「转写历史」支持复制、删除和设置保留天数。历史记录由主应用在本机保存，键盘通过 App Group 的短期交接结果回填。[VoiceHistory.swift](Shared/VoiceHistory.swift)
 
 键盘可见时，刷新控制器收到 Darwin 状态通知便立即刷新。单次定时器提供兜底，空闲时每 1 秒检查，录音、转写或等待交接等活动期间每 100 毫秒检查。键盘离开屏幕后停止定时检查并注销通知。语音入口和录音反馈界面由独立文件实现。[刷新控制器](Keyboard/KeyboardVoiceRefresh.swift) · [语音反馈界面](Keyboard/KeyboardVoiceFeedback.swift)
 
