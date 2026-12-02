@@ -179,24 +179,24 @@
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
-		<key>F50000000000000000000001</key>
+		<key>F70000000000000000000001</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
 			<key>lastKnownFileType</key><string>sourcecode.swift</string>
 			<key>path</key><string>Keyboard/KeyboardVoiceFeedback.swift</string>
 			<key>sourceTree</key><string>&lt;group&gt;</string>
 		</dict>
-		<key>F50000000000000000000002</key>
-		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000001</string></dict>
-		<key>F50000000000000000000003</key>
+		<key>F70000000000000000000002</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F70000000000000000000001</string></dict>
+		<key>F70000000000000000000003</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
 			<key>lastKnownFileType</key><string>sourcecode.swift</string>
 			<key>path</key><string>Keyboard/KeyboardVoiceRefresh.swift</string>
 			<key>sourceTree</key><string>&lt;group&gt;</string>
 		</dict>
-		<key>F50000000000000000000004</key>
-		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000003</string></dict>
+		<key>F70000000000000000000004</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F70000000000000000000003</string></dict>
 		<key>F40000000000000000000001</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
@@ -508,8 +508,8 @@
 			<key>files</key>
 			<array>
 				<string>00000000000000000000000E</string>
-				<string>F50000000000000000000002</string>
-				<string>F50000000000000000000004</string>
+				<string>F70000000000000000000002</string>
+				<string>F70000000000000000000004</string>
 				<string>F000000000000000000000A2</string>
 				<string>00000000000000000000000F</string>
 				<string>F100000000000000000000C3</string>
@@ -868,8 +868,8 @@
 				<string>A91C78F4E6384C6DA4200001</string>
 				<string>A91C78F4E6384C6DA4200002</string>
 				<string>000000000000000000000003</string>
-				<string>F50000000000000000000001</string>
-				<string>F50000000000000000000003</string>
+				<string>F70000000000000000000001</string>
+				<string>F70000000000000000000003</string>
 				<string>00000000000000000000007A</string>
 				<string>F000000000000000000000A1</string>
 				<string>000000000000000000000004</string>
