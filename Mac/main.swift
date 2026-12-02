@@ -45,18 +45,25 @@ class YahController: IMKInputController {
             case 53: composition.clear()
             default:
                 let index = key == " " || event.keyCode == 36 ? 0 : (Int(key) ?? 0) - 1
-                guard composition.candidates.indices.contains(index) else {
+                let selection = composition.selectCandidate(index)
+                guard selection.handled else {
                     commitComposition(sender)
                     return false
                 }
-                if let word = composition.select(index) {
+                if let word = selection.commit {
                     client.insertText(word, replacementRange: replacement)
                     return true
                 }
             }
         }
-        let menu = composition.candidates.enumerated().map { "\($0.offset + 1)\($0.element)" }.joined(separator: " ")
-        let marked = composition.spelling.isEmpty ? "" : composition.displaySpelling + "  " + menu
+        let marked: String
+        if composition.spelling.isEmpty {
+            marked = ""
+        } else {
+            let presentation = composition.presentation()
+            let menu = presentation.candidates.enumerated().map { "\($0.offset + 1)\($0.element)" }.joined(separator: " ")
+            marked = presentation.spelling + "  " + menu
+        }
         client.setMarkedText(marked, selectionRange: NSRange(location: marked.utf16.count, length: 0), replacementRange: replacement)
         return true
     }

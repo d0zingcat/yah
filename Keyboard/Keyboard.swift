@@ -1866,7 +1866,8 @@ final class KeyboardController: UIInputViewController {
         updateSettingsToggle()
         updateVoiceVisibility()
         updateReturnTitle()
-        let displayed = composition.displaySpelling
+        let presentation = composition.presentation(followingLimit: 16)
+        let displayed = presentation.spelling
         spelling.text = nineKeys ? displayed.map { key in
             guard let ascii = key.asciiValue, (65...72).contains(ascii) else { return String(key) }
             return String(ascii - 63)
@@ -1875,8 +1876,7 @@ final class KeyboardController: UIInputViewController {
         candidateScroll.setContentOffset(.zero, animated: false)
         suggestions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if !settingsPanel.isHidden { refreshSettingsPanel() }
-        let firstPage = composition.candidates
-        let following = composition.followingChoices(limit: 16)
+        let firstPage = presentation.candidates
         let corrections = correctionButtons(excluding: firstPage)
         for (i, word) in firstPage.enumerated() {
             let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate
@@ -1885,7 +1885,7 @@ final class KeyboardController: UIInputViewController {
             })
             if i == 0 { corrections.forEach { suggestions.addArrangedSubview($0) } }
         }
-        for (index, word) in following where !corrections.contains(where: { $0.configuration?.title == word }) {
+        for (index, word) in presentation.following where !corrections.contains(where: { $0.configuration?.title == word }) {
             let choice = button(word) { keyboard in
                 if let selected = keyboard.composition.selectNative(at: index) { keyboard.commitTypedText(selected) }
             }

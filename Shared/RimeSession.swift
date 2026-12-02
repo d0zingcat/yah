@@ -169,28 +169,31 @@ final class YahRimeSession {
         id != 0 && Self.api.set_input(id, text)
     }
 
+    var selectedPreedit: String? {
+        withContext(Self.selectedPreedit) ?? nil
+    }
+
+    var firstCompleteCandidate: String? {
+        withContext { context -> String? in
+            guard Self.firstCandidateIsComplete(context) else { return nil }
+            return String(cString: context.menu.candidates[0].text)
+        } ?? nil
+    }
+
     // Rime uses UTF-8 byte offsets. A nonzero start means the active
     // segment follows text the user already chose in this composition.
-    var selectedPreedit: String? {
-        var context = RimeContext()
-        context.data_size = Int32(MemoryLayout<RimeContext>.size - MemoryLayout<Int32>.size)
-        guard Self.api.get_context(id, &context) else { return nil }
-        defer { _ = Self.api.free_context(&context) }
+    private static func selectedPreedit(_ context: RimeContext) -> String? {
         guard context.composition.sel_start > 0, let preedit = context.composition.preedit else { return nil }
         return String(cString: preedit)
     }
 
-    var firstCompleteCandidate: String? {
-        var context = RimeContext()
-        context.data_size = Int32(MemoryLayout<RimeContext>.size - MemoryLayout<Int32>.size)
-        guard Self.api.get_context(id, &context) else { return nil }
-        defer { _ = Self.api.free_context(&context) }
+    private static func firstCandidateIsComplete(_ context: RimeContext) -> Bool {
         guard context.menu.num_candidates > 0,
               context.composition.sel_start == 0,
               context.composition.sel_end == context.composition.length,
               let first = context.menu.candidates[0].text,
-              let preview = context.commit_text_preview, strcmp(first, preview) == 0 else { return nil }
-        return String(cString: first)
+              let preview = context.commit_text_preview else { return false }
+        return strcmp(first, preview) == 0
     }
 
     func useSchema(_ name: String) -> Bool {
@@ -219,28 +222,62 @@ final class YahRimeSession {
     deinit { if id != 0 { _ = Self.api.destroy_session(id) } }
     var input: String { Self.api.get_input(id).map { String(cString: $0) } ?? "" }
 
-    private func withMenu<T>(_ read: (RimeMenu) -> T) -> T? {
+    private func withContext<T>(_ read: (RimeContext) -> T) -> T? {
         var context = RimeContext()
         context.data_size = Int32(MemoryLayout<RimeContext>.size - MemoryLayout<Int32>.size)
         guard Self.api.get_context(id, &context) else { return nil }
         defer { _ = Self.api.free_context(&context) }
-        return read(context.menu)
+        return read(context)
     }
 
     var choices: [String] {
-        withMenu { menu in
-            (0..<Int(menu.num_candidates)).map { String(cString: menu.candidates[$0].text) }
-        } ?? []
+        withContext { Self.candidateStrings($0.menu) } ?? []
+    }
+
+    var hasCandidates: Bool {
+        withContext { $0.menu.num_candidates > 0 } ?? false
+    }
+
+    var firstCandidate: String? {
+        withContext { context -> String? in
+            guard context.menu.num_candidates > 0 else { return nil }
+            return String(cString: context.menu.candidates[0].text)
+        } ?? nil
+    }
+
+    private static func candidateStrings(_ menu: RimeMenu) -> [String] {
+        (0..<Int(menu.num_candidates)).map { String(cString: menu.candidates[$0].text) }
+    }
+
+    struct CandidatePage {
+        let choices: [String]
+        let selectedPreedit: String?
+        let canPageBackward: Bool
+        let followingStart: Int?
+        let firstCandidateIsComplete: Bool
+    }
+
+    func candidatePage(checkingCompletion: Bool) -> CandidatePage? {
+        withContext { context in
+            let menu = context.menu
+            return CandidatePage(
+                choices: Self.candidateStrings(menu),
+                selectedPreedit: Self.selectedPreedit(context),
+                canPageBackward: menu.num_candidates > 0 && menu.page_no > 0,
+                followingStart: Self.followingStart(menu),
+                firstCandidateIsComplete: checkingCompletion && Self.firstCandidateIsComplete(context)
+            )
+        }
+    }
+
+    private static func followingStart(_ menu: RimeMenu) -> Int? {
+        menu.num_candidates > 0 && !menu.is_last_page ? Int(menu.num_candidates) : nil
     }
 
     @discardableResult
     func processKey(_ key: Int32) -> Bool { Self.api.process_key(id, key, 0) }
     func reset() { Self.api.clear_composition(id) }
     func pageBackward(_ backward: Bool) { _ = Self.api.change_page(id, backward) }
-    func canPageBackward(_ backward: Bool) -> Bool {
-        withMenu { $0.num_candidates > 0 && (backward ? $0.page_no > 0 : !$0.is_last_page) } ?? false
-    }
-
     func candidateTexts(startingAt start: Int, limit: Int) -> [String] {
         guard id != 0, let offset = Int32(exactly: start), offset >= 0, limit > 0 else { return [] }
         var iterator = RimeCandidateListIterator()
