@@ -4,7 +4,7 @@ final class MixedTyping: KeyboardUITest {
     func testMixedSentences() {
         for (raw,text) in [("wojiadewifimima","我家的Wi-Fi密码"),("woyongchatg","我用ChatGPT")] {
             type(raw)
-            let candidate = host.buttons[text].firstMatch
+            let candidate = candidateButton(text)
             XCTAssertTrue(candidate.waitForExistence(timeout: 5))
             candidate.tap()
         }
@@ -28,7 +28,7 @@ final class SegmentEditing: KeyboardUITest {
         XCTAssertEqual(field.value as? String ?? "", "")
         tap("退格")
         XCTAssertTrue(host.staticTexts["nihaoshijie"].exists)
-        XCTAssertTrue(host.buttons["你好世界"].exists)
+        XCTAssertTrue(candidateButton("你好世界").exists)
         XCTAssertEqual(field.value as? String ?? "", "")
         tap("退格")
         XCTAssertTrue(host.staticTexts["nihaoshiji"].exists)
@@ -45,7 +45,7 @@ final class SegmentEditing: KeyboardUITest {
         for key in ["Shift","U","123","4","ABC","e","123","2","ABC","d","中"] { tap(key) }
         XCTAssertEqual(field.value as? String, "中")
         type("woyongchatg")
-        tap("我用ChatGPT")
+        candidateButton("我用ChatGPT").tap()
         XCTAssertEqual(field.value as? String, "中我用ChatGPT")
     }
 }

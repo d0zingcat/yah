@@ -34,8 +34,25 @@ class KeyboardUITest: XCTestCase {
 
     func tap(_ label: String) {
         let button = host.buttons[label].firstMatch
-        if !button.exists { XCTAssertTrue(button.waitForExistence(timeout: 3), label) }
+        if button.exists {
+            button.tap()
+            return
+        }
+        let candidate = candidateButton(label)
+        if candidate.exists || candidate.waitForExistence(timeout: 3) {
+            candidate.tap()
+            return
+        }
+        XCTAssertTrue(button.waitForExistence(timeout: 3), label)
         button.tap()
+    }
+
+    func candidateButton(_ word: String) -> XCUIElement {
+        host.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR (identifier BEGINSWITH %@ AND label == %@) OR (identifier == %@ AND label == %@)",
+            "candidate-strip-preferred-word:\(word)", "candidate-strip-first-page-word:", word,
+            "candidate-strip-later-word", word
+        )).firstMatch
     }
 
     func type(_ keys: String) {
