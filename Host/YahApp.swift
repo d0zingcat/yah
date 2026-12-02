@@ -11,6 +11,7 @@ struct YahApp: App {
     @UIApplicationDelegateAdaptor(VoiceNotifications.self) private var notifications
 
     init() {
+        VoiceHistoryStore.reportError = { VoiceDebugLog.warning("history", $0) }
         HostAppObserver.shared.start()
     }
 
@@ -521,6 +522,12 @@ private struct VoiceSetupView: View {
                 }
                 .disabled(phase != .idle)
 
+                Section {
+                    NavigationLink("转写历史") { VoiceHistoryView() }
+                } footer: {
+                    Text("转写结果只保存在本机，可在历史页调整保留天数。")
+                }
+
                 Section("拼音键盘") {
                     Button("查看键盘启用引导", action: onShowOnboarding)
                     NavigationLink("社区输入方案") { CommunitySchemeSettings() }
@@ -550,6 +557,7 @@ private struct VoiceSetupView: View {
                 }
             }
             .onAppear {
+                VoiceHistoryStore.shared.prune()
                 if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
                 VoiceHandoff.clearExpired()
                 if phase == .idle { pendingSpeech = PendingSpeech.restore() }
@@ -998,6 +1006,10 @@ private struct VoiceSetupView: View {
             }
             try Task.checkCancellation()
             transcript = result
+            let historyDate = Date()
+            DispatchQueue.global(qos: .utility).async {
+                VoiceHistoryStore.shared.append(result, at: historyDate)
+            }
             if recording != nil || deliverRecognizedSpeech {
                 do {
                     try VoiceHandoff.publish(transcript, recordingID: recording)
@@ -1375,6 +1387,138 @@ struct YahVoiceShortcuts: AppShortcutsProvider {
         AppShortcut(intent: StartYahVoice(), phrases: [
             "Start voice input with \(.applicationName)"
         ], shortTitle: "开始语音输入", systemImageName: "mic.fill")
+    }
+}
+
+private struct VoiceHistoryView: View {
+    @State private var entries: [VoiceHistoryEntry] = []
+    @State private var retentionDays = VoiceHistoryRetention.defaultDays
+    @State private var pendingRetention: Int?
+    @State private var showingRetentionConfirmation = false
+    @State private var showingClearConfirmation = false
+    @State private var copied = false
+    @State private var copyTask: Task<Void, Never>?
+
+    private var days: [Date] {
+        Array(Set(entries.map { Calendar.current.startOfDay(for: $0.created) })).sorted(by: >)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("保留时间", selection: Binding(
+                    get: { retentionDays },
+                    set: { changeRetention($0) }
+                )) {
+                    ForEach(VoiceHistoryRetention.values, id: \.self) { days in
+                        Text(VoiceHistoryRetention.displayName(days)).tag(days)
+                    }
+                }
+                .pickerStyle(.menu)
+            } footer: {
+                Text("超过保留时间的记录会自动删除。选择「不保存」将清除全部历史并停止记录。")
+            }
+            .confirmationDialog("将删除超出保留时间的转写记录", isPresented: $showingRetentionConfirmation, titleVisibility: .visible) {
+                Button("删除并更改", role: .destructive) {
+                    if let pendingRetention { applyRetention(pendingRetention) }
+                    pendingRetention = nil
+                }
+                Button("取消", role: .cancel) { pendingRetention = nil }
+            }
+
+            if entries.isEmpty {
+                Section {
+                    Text(retentionDays == 0 ? "当前设置为不保存转写历史。" : "暂无转写记录。完成一次语音转写后会显示在这里。")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+            } else {
+                ForEach(days, id: \.self) { day in
+                    Section(dayTitle(day)) {
+                        ForEach(entries.filter { Calendar.current.isDate($0.created, inSameDayAs: day) }) { entry in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(entry.text)
+                                    .lineLimit(4)
+                                    .textSelection(.enabled)
+                                Text(entry.created.formatted(date: .omitted, time: .shortened))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture { copy(entry.text) }
+                            .contextMenu {
+                                Button("复制") { copy(entry.text) }
+                                Button("删除", role: .destructive) { delete(entry) }
+                            }
+                            .swipeActions {
+                                Button("删除", role: .destructive) { delete(entry) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("转写历史")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if copied { Text("已复制").font(.caption) }
+                Button("清空", role: .destructive) { showingClearConfirmation = true }
+                    .disabled(entries.isEmpty)
+                    .confirmationDialog("清空全部转写记录？", isPresented: $showingClearConfirmation, titleVisibility: .visible) {
+                        Button("清空", role: .destructive) {
+                            VoiceHistoryStore.shared.clear()
+                            reload()
+                        }
+                        Button("取消", role: .cancel) {}
+                    }
+            }
+        }
+        .onAppear { reload() }
+    }
+
+    private func dayTitle(_ day: Date) -> String {
+        if Calendar.current.isDateInToday(day) { return "今天" }
+        if Calendar.current.isDateInYesterday(day) { return "昨天" }
+        return day.formatted(.dateTime.month().day().weekday())
+    }
+
+    private func changeRetention(_ days: Int) {
+        let now = Date()
+        let currentEntries = VoiceHistoryStore.shared.entries(now: now)
+        let cutoff = now.addingTimeInterval(-Double(days) * 86400)
+        if days < retentionDays && currentEntries.contains(where: { days == 0 || $0.created < cutoff }) {
+            pendingRetention = days
+            showingRetentionConfirmation = true
+        } else {
+            applyRetention(days)
+        }
+    }
+
+    private func applyRetention(_ days: Int) {
+        VoiceHistoryStore.shared.retentionDays = days
+        reload()
+    }
+
+    private func reload() {
+        retentionDays = VoiceHistoryStore.shared.retentionDays
+        entries = VoiceHistoryStore.shared.entries()
+    }
+
+    private func delete(_ entry: VoiceHistoryEntry) {
+        VoiceHistoryStore.shared.delete(id: entry.id)
+        reload()
+    }
+
+    private func copy(_ text: String) {
+        UIPasteboard.general.string = text
+        copied = true
+        copyTask?.cancel()
+        copyTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { copied = false }
+        }
     }
 }
 

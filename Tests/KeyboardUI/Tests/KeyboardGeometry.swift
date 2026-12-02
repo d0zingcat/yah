@@ -59,7 +59,7 @@ final class KeyboardGeometry: KeyboardUITest {
         XCTAssertTrue(idleFrames.allSatisfy { !$0.isEmpty })
 
         type("nihao")
-        let candidate = host.buttons["你好"].firstMatch
+        let candidate = candidateButton("你好")
         XCTAssertTrue(candidate.waitForExistence(timeout: 3))
         for (key, frame) in zip(keys, idleFrames) {
             XCTAssertEqual(key.frame.minY, frame.minY, accuracy: 1, key.label)
@@ -98,7 +98,7 @@ final class KeyboardGeometry: KeyboardUITest {
         correction("你好", result: "你好很快你好")
         selectScheme("自然码双拼")
         tap(["h","f","k","y"])
-        host.buttons["很快"].firstMatch.tap()
+        candidateButton("很快").tap()
         XCTAssertEqual(field.value as? String, "你好很快你好很快")
         selectScheme("全拼")
     }

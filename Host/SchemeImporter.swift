@@ -38,8 +38,7 @@ private actor SchemeImporter {
                 .compactMap({ Bundle(url: $0) }).first(where: { $0.bundleIdentifier == "dev.d0zingcat.yah.keyboard" }),
               let bundled = keyboard.url(forResource: "RimeData", withExtension: nil)
         else { throw SchemeImportError.unavailable }
-        let ids = try fm.contentsOfDirectory(atPath: source.path).filter { $0.hasSuffix(".schema.yaml") }
-            .map { String($0.dropLast(".schema.yaml".count)) }.sorted()
+        let ids = try CommunitySchemes.schemaIDs(in: source)
         guard !ids.isEmpty else { throw SchemeImportError.missing }
         for id in ids {
             guard !id.isEmpty, id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 95 || $0 == 45 })

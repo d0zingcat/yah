@@ -58,7 +58,7 @@ final class Typing: KeyboardUITest {
         host.buttons["ABC"].tap()
         host.buttons["f"].tap()
         host.buttons["c"].tap()
-        let result = host.buttons["拼"].firstMatch
+        let result = candidateButton("拼")
         XCTAssertTrue(result.waitForExistence(timeout: 3))
         result.tap()
         XCTAssertEqual(field.value as? String, "拼")
@@ -74,7 +74,7 @@ final class Typing: KeyboardUITest {
 
     func testCompactCandidatesAndNineKeySeparator() {
         type("ni")
-        let candidate = host.buttons["你"].firstMatch
+        let candidate = candidateButton("你")
         XCTAssertTrue(candidate.waitForExistence(timeout: 3), host.debugDescription)
         XCTAssertFalse(host.buttons["分词"].exists)
         // The candidate starts at the combined four-point toolbar and header margins.

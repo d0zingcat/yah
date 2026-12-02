@@ -67,4 +67,21 @@ select("你好")
 checkMarked("你好shi jie")
 key("", 53)
 require(client.marked.isEmpty && client.inserted == "你好时节", "Escape should cancel composition")
-print("PASS: segmented marked text, undo, commit, and cancellation")
+
+// Return commits the literal keystrokes (Rime commit_raw_input), so English
+// stays English; Space keeps confirming the first candidate.
+let committed = client.inserted
+for c in "hello" { key(String(c)) }
+require(!client.marked.isEmpty, "Typing must start a composition")
+key("", 36)
+require(client.inserted == committed + "hello", "Return must commit raw input, got \(client.inserted)")
+require(client.marked.isEmpty, "Return must end the composition")
+
+for c in "nihao" { key(String(c)) }
+let menu = client.marked.components(separatedBy: "  ").last ?? ""
+guard let firstEntry = menu.split(separator: " ").first else { fatalError("Missing candidates: \(client.marked)") }
+let firstChoice = String(firstEntry.dropFirst())
+key(" ")
+require(client.inserted == committed + "hello" + firstChoice, "Space must confirm the first candidate, got \(client.inserted)")
+require(client.marked.isEmpty, "Space must end the composition")
+print("PASS: segmented marked text, undo, commit, cancellation, Return raw commit, and Space confirm")

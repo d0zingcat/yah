@@ -5,7 +5,7 @@ final class RegionUI: KeyboardUITest {
         var expected = ""
         func type(_ code: String, _ word: String) {
             for key in code { host.buttons[String(key)].firstMatch.tap() }
-            let candidate = host.buttons[word].firstMatch
+            let candidate = candidateButton(word)
             guard candidate.waitForExistence(timeout: 3) else { print("WORDS",host.debugDescription); XCTFail("missing candidate "+word); return }
             candidate.tap()
             expected += word

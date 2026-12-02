@@ -20,8 +20,14 @@ final class ExpandedCandidates: KeyboardUITest {
 
         type("nihao")
         XCTAssertFalse(microphone.exists)
-        XCTAssertEqual(expand.frame.midY, host.buttons["你好"].firstMatch.frame.midY, accuracy: 2)
-        tap("你好")
+        let preferred = candidateButton("你好")
+        XCTAssertTrue(preferred.waitForExistence(timeout: 3), host.debugDescription)
+        XCTAssertEqual(preferred.identifier, "candidate-strip-preferred-word:你好")
+        XCTAssertEqual(preferred.label, "你好")
+        XCTAssertEqual(preferred.value as? String, "首选")
+        XCTAssertTrue(preferred.isHittable)
+        XCTAssertEqual(expand.frame.midY, preferred.frame.midY, accuracy: 2)
+        preferred.tap()
         XCTAssertEqual(field.value as? String, "你好")
         XCTAssertTrue(microphone.waitForExistence(timeout: 4))
     }
@@ -55,9 +61,20 @@ final class ExpandedCandidates: KeyboardUITest {
         XCTAssertEqual(field.value as? String, expected)
     }
 
+    func testSelectNonpreferredCandidateFromStrip() {
+        type("woyongchatg")
+        let candidate = candidateButton("我用ChatGPT")
+        XCTAssertTrue(candidate.waitForExistence(timeout: 5), host.debugDescription)
+        XCTAssertTrue(candidate.identifier.hasPrefix("candidate-strip-first-page-word:"), candidate.identifier)
+        XCTAssertEqual(candidate.label, "我用ChatGPT")
+        XCTAssertTrue(candidate.isHittable)
+        candidate.tap()
+        XCTAssertEqual(field.value as? String, "我用ChatGPT")
+    }
+
     func testFilterAndSelectMixedCandidate() {
         type("woyongchatg")
-        XCTAssertTrue(host.buttons["我用ChatGPT"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(candidateButton("我用ChatGPT").waitForExistence(timeout: 5))
         tap("展开候选")
         tap("4 字以上")
         let mixed = entries.matching(NSPredicate(format: "label == %@", "我用ChatGPT")).firstMatch
@@ -69,7 +86,7 @@ final class ExpandedCandidates: KeyboardUITest {
 
     func testSelectNativeCandidateAfterMixedCandidate() {
         type("woyongchatg")
-        XCTAssertTrue(host.buttons["我用ChatGPT"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(candidateButton("我用ChatGPT").waitForExistence(timeout: 5))
         tap("展开候选")
         let mixed = entries.matching(NSPredicate(format: "label == %@", "我用ChatGPT")).firstMatch
         XCTAssertTrue(mixed.waitForExistence(timeout: 5), host.debugDescription)
@@ -97,7 +114,7 @@ final class ExpandedCandidates: KeyboardUITest {
 
         let expandFrame = expand.frame
         let laterWords = host.buttons.matching(identifier: "candidate-strip-later-word")
-        let first = host.buttons[firstWord].firstMatch
+        let first = candidateButton(firstWord)
         XCTAssertTrue(first.isHittable, host.debugDescription)
         // The system flattens the extension's scroll view into keyboard buttons.
         let origin = host.coordinate(withNormalizedOffset: .zero)
