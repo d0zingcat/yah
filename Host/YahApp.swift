@@ -256,11 +256,56 @@ private struct YahKeyboardOnboarding: View {
     }
 }
 
+private final class VoiceSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene,
+               willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        recordSourceApplications(from: connectionOptions.urlContexts, origin: "willConnect")
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        recordSourceApplications(from: URLContexts, origin: "openURLContexts")
+    }
+
+    private func recordSourceApplications(from contexts: Set<UIOpenURLContext>, origin: String) {
+        for context in contexts {
+            let sourceApp = context.options.sourceApplication ?? "nil"
+            let acceptable = context.options.sourceApplication.map(HostAppObserver.isAcceptable) ?? false
+            VoiceDebugLog.warning(
+                "Host",
+                "\(origin) sourceApp=\(sourceApp) acceptable=\(acceptable) url=\(context.url.absoluteString)"
+            )
+            if let source = context.options.sourceApplication {
+                Task { @MainActor in HostAppObserver.shared.recordExternal(source) }
+            }
+        }
+    }
+}
+
 private final class VoiceNotifications: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         return true
+    }
+
+    func application(_ application: UIApplication,
+                     configurationForConnecting connectingSceneSession: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let config = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
+        config.delegateClass = VoiceSceneDelegate.self
+        return config
+    }
+
+    func application(_ app: UIApplication,
+                     open url: URL,
+                     options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        let sourceApp = (options[.sourceApplication] as? String) ?? "nil"
+        VoiceDebugLog.warning("Host", "appOpenURL sourceApp=\(sourceApp) url=\(url.absoluteString)")
+        if let source = options[.sourceApplication] as? String {
+            Task { @MainActor in HostAppObserver.shared.recordExternal(source) }
+        }
+        return false
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
