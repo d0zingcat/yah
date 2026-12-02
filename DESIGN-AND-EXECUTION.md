@@ -17,7 +17,7 @@
 3. **交接。** [VoiceHandoff.swift](Shared/VoiceHandoff.swift) 在 App Group `group.local.yah.voice` 内保存有时效的待机、录音、命令、结果和重试标识，并用 Darwin 通知传递状态变化及停止、取消信号。键盘记录发起录音的文档标识，自动回填前检查目标输入框并领取结果，防止同一结果重复上屏。录音波形属于进行中的反馈，最终文字由转写完成后交付。
 4. **转写。** [VoiceConfiguration.swift](Shared/VoiceConfiguration.swift) 通过共享 Keychain 保存服务配置，[VoiceTranscription.swift](Shared/VoiceTranscription.swift) 使用配置的 ElevenLabs HTTPS 端点。转写失败时，若录音仍在有效期内，可重试同一段。用户也可以在主应用单独录音，编辑、复制或主动送到键盘。
 
-键盘可见时，`KeyboardVoiceRefresh` 收到 Darwin 状态通知便立即刷新；同时用单次定时器兜底，空闲时每 1 秒检查，录音、转写或等待交接等活动期间每 100 毫秒检查。键盘离开屏幕后停止定时检查并注销通知。
+键盘可见时，刷新控制器收到 Darwin 状态通知便立即刷新。单次定时器提供兜底，空闲时每 1 秒检查，录音、转写或等待交接等活动期间每 100 毫秒检查。键盘离开屏幕后停止定时检查并注销通知。语音入口和录音反馈界面由独立文件实现。[刷新控制器](Keyboard/KeyboardVoiceRefresh.swift) · [语音反馈界面](Keyboard/KeyboardVoiceFeedback.swift)
 
 ### 首次打开 YaH 后返回原应用
 
@@ -28,6 +28,15 @@ Build 53–54 的 iOS 26.4+/27 真机记录显示，从键盘打开 YaH 时，�
 从待验收的 checkout 或 worktree 根目录构建 YaH 和 YaHMac。[仓库构建命令](AGENTS.md#build-and-verification)
 
 使用专用 iPhone 模拟器跑键盘回归。改动涉及 macOS 时运行组字回归，再安装输入源到 TextEdit 实测。执行完清理本次构建产物。[iOS 键盘测试](Tests/KeyboardUI/README.md) · [macOS 组字测试](Tests/MacComposition/README.md) · [产物清理](AGENTS.md#build--artifact-cleanup)
+
+在 macOS 仓库根目录可独立验证交接存取和日志锁。命令结束后会删除临时缓存与可执行文件。[验证源码](Tests/VoiceHandoffValidation.swift)
+
+```sh
+(work=$(mktemp -d) && trap 'rm -rf "$work"' EXIT && \
+  swiftc -module-cache-path "$work/cache" -D VOICE_HANDOFF_VALIDATION \
+  -import-objc-header Shared/VoiceNotifications.h Shared/VoiceHandoff.swift \
+  Tests/VoiceHandoffValidation.swift -o "$work/validate" && "$work/validate")
+```
 
 | 场景 | 操作与通过条件 |
 | --- | --- |
@@ -45,4 +54,5 @@ Build 53–54 的 iOS 26.4+/27 真机记录显示，从键盘打开 YaH 时，�
 - **点麦克风后留在原处。** 先检查完全访问，再按提示到 YaH 手动准备。若 YaH 正在转写上一段，等它完成后再试。
 - **回到键盘后无法录第二段。** 确认所选模式、待机有效期，以及设备是否锁屏或音频被打断。若出现 CoreAudio `2003329396`，记录断开前的操作并回主应用重新准备，便于定位后台恢复音频的问题。
 - **停录后无文字。** 回到发起录音的输入框，检查键盘或主应用的错误提示；若显示服务错误，检查网络、API Key 和 HTTPS 端点，再按提示重试。
-- **收集主应用与键盘的时序。** 在 YaH「语音与方案 → 诊断 → 语音调试日志」选择 Info，复现后刷新并复制日志。需要更细的记录时选 Debug。日志默认 Warning，主应用与键盘共用 App Group 内的滚动日志。交接故障使用固定的操作、存储对象和失败原因标签，如 `decode voice-session.json: invalidData`。同一进程内相同故障在 30 秒内只报告一次。共享容器不可访问时，在系统日志中查找 `VoiceHandoff` 类别。
+- **收集主应用与键盘的时序。** 在 YaH「语音与方案 → 诊断 → 语音调试日志」选择 Info，复现后刷新并复制日志。需要更细的记录时选 Debug。日志默认 Warning，主应用与键盘共用 App Group 内的滚动日志。交接故障使用固定的操作、存储对象和失败原因标签，如 `decode voice-session.json: invalidData`。同一进程内，相同操作、存储对象和失败原因的普通故障在 30 秒内只报告一次。共享容器不可访问时，每个进程只向 OSLog 的 `VoiceHandoff` 类别写入一次 Info 级 `containerUnavailable`。
+- **日志为空或清空后仍有内容。** 跨进程日志锁持续争用 25 毫秒后，本次诊断日志写入或清空可被跳过，读取也可能显示为空。稍后刷新或再次清空。
