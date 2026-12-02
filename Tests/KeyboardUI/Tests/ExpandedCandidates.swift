@@ -23,7 +23,7 @@ final class ExpandedCandidates: KeyboardUITest {
         let preferred = candidateButton("你好")
         XCTAssertTrue(preferred.waitForExistence(timeout: 3), host.debugDescription)
         XCTAssertEqual(preferred.identifier, "candidate-strip-preferred-word:你好")
-        XCTAssertEqual(preferred.label, "首选候选，你好")
+        XCTAssertEqual(preferred.label, "你好，首选")
         XCTAssertTrue(preferred.isHittable)
         XCTAssertEqual(expand.frame.midY, preferred.frame.midY, accuracy: 2)
         preferred.tap()
