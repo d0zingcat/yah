@@ -18,17 +18,17 @@ enum VoiceTranscriptionError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            "请在 YaH 中填写 ElevenLabs API Key。"
+            L10n.text("请在 YaH 中填写 ElevenLabs API Key。", "Enter your ElevenLabs API key in YaH.")
         case .invalidEndpoint:
-            "语音服务地址无效，必须使用 HTTPS。"
+            L10n.text("语音服务地址无效，必须使用 HTTPS。", "The voice service URL must be a valid HTTPS address.")
         case .unreadableAudio:
-            "录音文件读取失败。"
+            L10n.text("录音文件读取失败。", "Could not read the recording.")
         case .invalidResponse:
-            "语音服务返回了无法识别的结果。"
+            L10n.text("语音服务返回了无法识别的结果。", "The voice service returned an unreadable result.")
         case .noSpeech:
-            "未识别到语音内容。"
+            L10n.text("未识别到语音内容。", "No speech was detected.")
         case .server(let status, let message):
-            "转写失败（\(status)）：\(message)"
+            L10n.text("转写失败（\(status)）：\(message)", "Transcription failed (\(status)). \(message)")
         }
     }
 }
@@ -51,14 +51,14 @@ extension VoiceTranscriptionError {
 
     static func reason(for error: Error) -> String {
         if let urlError = error as? URLError {
-            return urlError.code == .timedOut ? "网络超时" : "网络连接失败"
+            return urlError.code == .timedOut ? L10n.text("网络超时", "the connection timed out") : L10n.text("网络连接失败", "the network connection failed")
         }
         switch error as? VoiceTranscriptionError {
-        case .server(let status, _): return status == 429 ? "服务繁忙" : "服务异常 \(status)"
-        case .invalidResponse: return "服务返回格式异常"
-        case .noSpeech: return "未识别到语音内容"
-        case .unreadableAudio: return "录音读取失败"
-        default: return "未知原因"
+        case .server(let status, _): return status == 429 ? L10n.text("服务繁忙", "the service is busy") : L10n.text("服务异常 \(status)", "the service returned error \(status)")
+        case .invalidResponse: return L10n.text("服务返回格式异常", "the service returned an invalid response")
+        case .noSpeech: return L10n.text("未识别到语音内容", "no speech was detected")
+        case .unreadableAudio: return L10n.text("录音读取失败", "the recording could not be read")
+        default: return L10n.text("未知原因", "unknown reason")
         }
     }
 }
@@ -122,7 +122,7 @@ struct ElevenLabsTranscriptionProvider: VoiceTranscriptionProvider {
             let body = try? JSONDecoder().decode(ElevenLabsErrorResponse.self, from: data)
             throw VoiceTranscriptionError.server(
                 status: http.statusCode,
-                message: body?.detail?.message ?? body?.detail?.status ?? "服务暂时不可用"
+                message: body?.detail?.message ?? body?.detail?.status ?? L10n.text("服务暂时不可用", "The service is temporarily unavailable.")
             )
         }
 

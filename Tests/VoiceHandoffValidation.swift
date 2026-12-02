@@ -3,7 +3,7 @@ import Foundation
 // Run from the repository root on macOS:
 // (work=$(mktemp -d) && trap 'rm -rf "$work"' EXIT && \
 //   swiftc -module-cache-path "$work/cache" -D VOICE_HANDOFF_VALIDATION \
-//   -import-objc-header Shared/VoiceNotifications.h Shared/VoiceHandoff.swift \
+//   -import-objc-header Shared/VoiceNotifications.h Shared/VoiceHandoff.swift Shared/Localization.swift \
 //   Tests/VoiceHandoffValidation.swift -o "$work/validate" && "$work/validate")
 @main
 enum VoiceHandoffValidation {

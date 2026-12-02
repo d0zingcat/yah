@@ -6,7 +6,7 @@
 | --- | --- |
 | iOS 主应用 | [YahApp.swift](Host/YahApp.swift) 负责键盘启用引导、设置、听写流程和结果发布。[VoiceRecorder.swift](Host/VoiceRecorder.swift) 管理麦克风、音频会话、分段录音和待机截止时间。[HostReturn.swift](Host/HostReturn.swift) 尝试从 YaH 返回支持的应用。 |
 | iOS 键盘 | [Keyboard.swift](Keyboard/Keyboard.swift) 处理触点、方案切换和听写控制，经 `textDocumentProxy` 往当前输入框上屏。[CandidatePanel.swift](Keyboard/CandidatePanel.swift) 管理展开候选和字数筛选。 |
-| macOS 输入法 | [main.swift](Mac/main.swift) 用 InputMethodKit 接收物理按键，显示组字和候选，将确认的文字交给客户端。数字键选候选，空格或回车确认首选，Page Up / Page Down 翻页。 |
+| macOS 输入法 | [main.swift](Mac/main.swift) 用 InputMethodKit 接收物理按键，显示组字和候选，将确认的文字交给客户端。数字键选候选，空格确认首选，回车提交原始按键或完成已选片段，Page Up / Page Down 翻页。 |
 | 共享组字与词库 | [Composition.swift](Shared/Composition.swift) 管理拼音、已选片段及撤回。[RimeSession.swift](Shared/RimeSession.swift) 封装 librime 会话。[RimeData](Shared/RimeData) 提供随包预部署数据。[SchemeImporter.swift](Host/SchemeImporter.swift) 在主应用部署导入的方案，键盘读取导入结果。更新词库时按 README 的部署步骤操作。 |
 | 输入统计 | [InputDashboard.swift](Host/InputDashboard.swift) 展示日、周、月统计和输入等级。[InputStatistics.swift](Shared/InputStatistics.swift) 在 SQLite 中按设备本地日期存储手打与语音的提交字数。每个非空白 Swift `Character` 计一字，退格不扣减，听写在成功领取最终结果并上屏后计数。 |
 
@@ -34,7 +34,7 @@ Build 53–54 的 iOS 26.4+/27 真机记录显示，从键盘打开 YaH 时，�
 ```sh
 (work=$(mktemp -d) && trap 'rm -rf "$work"' EXIT && \
   swiftc -module-cache-path "$work/cache" -D VOICE_HANDOFF_VALIDATION \
-  -import-objc-header Shared/VoiceNotifications.h Shared/VoiceHandoff.swift \
+  -import-objc-header Shared/VoiceNotifications.h Shared/VoiceHandoff.swift Shared/Localization.swift \
   Tests/VoiceHandoffValidation.swift -o "$work/validate" && "$work/validate")
 ```
 

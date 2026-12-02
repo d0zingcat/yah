@@ -55,12 +55,16 @@ struct PersonalLexicon {
         case line(Int), encoding, empty, tooLarge, changed, dictionaryHeader
         var errorDescription: String? {
             switch self {
-            case .line(let n): return "第 \(n) 行格式有误。请用制表符分隔词条、字母编码和可选的整数权重。"
-            case .dictionaryHeader: return "无法识别或支持此 Rime 词典头。请选择含有行内词条的独立词典；依赖其他词典或使用不支持的列配置时，请用社区方案文件夹部署。"
-            case .encoding: return "请使用 UTF-8 编码的文本文件。"
-            case .empty: return "没有找到可导入的词条。"
-            case .tooLarge: return "个人词库最多支持 4 MB 的 UTF-8 词条文本。"
-            case .changed: return "此词条已在其他窗口更改。请重新打开后编辑。"
+            case .line(let n): return L10n.text("第 \(n) 行格式有误。请用制表符分隔词条、字母编码和可选的整数权重。", "Line \(n) has an invalid format. Use tabs to separate the phrase, letter code, and optional integer weight.")
+            case .dictionaryHeader:
+                return L10n.text(
+                    "无法识别或支持此 Rime 词典头。请选择含有行内词条的独立词典；依赖其他词典或使用不支持的列配置时，请用社区方案文件夹部署。",
+                    "This Rime dictionary header is unrecognized or unsupported. Choose a standalone dictionary with inline entries. If it depends on other dictionaries or uses an unsupported column layout, import its community scheme folder."
+                )
+            case .encoding: return L10n.text("请使用 UTF-8 编码的文本文件。", "Use a UTF-8 text file.")
+            case .empty: return L10n.text("没有找到可导入的词条。", "No entries to import.")
+            case .tooLarge: return L10n.text("个人词库最多支持 4 MB 的 UTF-8 词条文本。", "The personal dictionary accepts up to 4 MB of UTF-8 text.")
+            case .changed: return L10n.text("此词条已在其他窗口更改。请重新打开后编辑。", "This entry changed in another window. Reopen it to edit it.")
             }
         }
     }

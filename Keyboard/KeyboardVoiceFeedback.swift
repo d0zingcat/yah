@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct KeyboardVoiceLink: View {
+    let title: String
     let onRequest: () -> URL?
     let onRejected: () -> Void
     @Environment(\.openURL) private var openURL
@@ -13,7 +14,7 @@ struct KeyboardVoiceLink: View {
                 if !accepted { onRejected() }
             }
         } label: {
-            Label("语音输入", systemImage: "mic.fill")
+            Label(title, systemImage: "mic.fill")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 10)
@@ -23,7 +24,7 @@ struct KeyboardVoiceLink: View {
         }
         .buttonStyle(.plain)
         .fixedSize()
-        .accessibilityLabel("语音输入")
+        .accessibilityLabel(title)
         .accessibilityIdentifier("keyboard-direct-voice")
     }
 }
@@ -300,7 +301,6 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         cancelConfig.baseBackgroundColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.24, alpha: 1) : UIColor.black.withAlphaComponent(0.08) }
         cancelConfig.baseForegroundColor = .secondaryLabel
         cancelButton.configuration = cancelConfig
-        cancelButton.accessibilityLabel = "取消录音"
         cancelButton.accessibilityIdentifier = "voice-panel-cancel"
         cancelButton.translatesAutoresizingMaskIntoConstraints = false
         cancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
@@ -311,12 +311,10 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         permissionMessage.textColor = .secondaryLabel
         permissionMessage.numberOfLines = 0
         permissionMessage.textAlignment = .center
-        permissionButton.setTitle("立即开启", for: .normal)
         permissionButton.accessibilityIdentifier = "voice-permission-authorize"
         permissionButton.addAction(UIAction { [weak self] _ in self?.onAuthorize?() }, for: .touchUpInside)
         settingsContainer.heightAnchor.constraint(equalToConstant: 36).isActive = true
 
-        permissionCancelButton.setTitle("取消", for: .normal)
         permissionCancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
         let permissionActions = UIStackView(arrangedSubviews: [permissionCancelButton, permissionButton])
         permissionActions.spacing = 10
@@ -378,6 +376,16 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func refreshDisplayLanguage() {
+        cancelButton.accessibilityLabel = L10n.text("取消录音", "Cancel Recording")
+        let speechLanguage = L10n.language.rawValue
+        cancelButton.accessibilityLanguage = speechLanguage
+        permissionButton.accessibilityLanguage = speechLanguage
+        permissionCancelButton.accessibilityLanguage = speechLanguage
+        permissionButton.setTitle(L10n.text("立即开启", "Enable"), for: .normal)
+        permissionCancelButton.setTitle(L10n.text("取消", "Cancel"), for: .normal)
+    }
 
     func setSettingsView(_ settingsView: UIView) {
         settingsView.translatesAutoresizingMaskIntoConstraints = false

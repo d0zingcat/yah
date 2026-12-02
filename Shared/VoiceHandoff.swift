@@ -165,8 +165,8 @@ enum VoicePrompt {
         guard settings.authorizationStatus == .authorized,
               settings.alertSetting == .enabled || settings.notificationCenterSetting == .enabled else { return false }
         let content = UNMutableNotificationContent()
-        content.title = "开始本次语音输入"
-        content.body = "点此打开 YaH 并录音，然后返回原输入框。"
+        content.title = L10n.text("开始本次语音输入", "Start Voice Input")
+        content.body = L10n.text("点此打开 YaH 并录音，然后返回原输入框。", "Tap to open YaH and record, then return to the original text field.")
         content.userInfo = ["requestedAt": Date().timeIntervalSince1970]
         try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
         return true
@@ -643,10 +643,10 @@ enum VoiceDebugLog {
 
         var displayName: String {
             switch self {
-            case .debug: return "Debug（全量）"
-            case .info: return "Info（关键节点）"
-            case .warning: return "Warning（默认）"
-            case .error: return "Error（仅错误）"
+            case .debug: return L10n.text("Debug（全量）", "Debug (all events)")
+            case .info: return L10n.text("Info（关键节点）", "Info (key events)")
+            case .warning: return L10n.text("Warning（默认）", "Warning (default)")
+            case .error: return L10n.text("Error（仅错误）", "Error (errors only)")
             }
         }
 

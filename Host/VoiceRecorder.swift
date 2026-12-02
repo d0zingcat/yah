@@ -79,13 +79,13 @@ enum VoiceRecorderError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .permissionDenied:
-            "请在系统设置中允许 YaH 使用麦克风。"
+            L10n.text("请在系统设置中允许 YaH 使用麦克风。", "Allow YaH to use the microphone in Settings.")
         case .recordingUnavailable:
-            "麦克风暂时不可用。"
+            L10n.text("麦克风暂时不可用。", "The microphone is temporarily unavailable.")
         case .noRecording:
-            "没有可转写的录音。"
+            L10n.text("没有可转写的录音。", "There’s no recording to transcribe.")
         case .standbyEnded:
-            "连续听写已结束，本段录音已丢弃。"
+            L10n.text("连续听写已结束，本段录音已丢弃。", "Continuous dictation ended and this recording was discarded.")
         }
     }
 }
