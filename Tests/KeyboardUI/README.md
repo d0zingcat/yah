@@ -1,12 +1,12 @@
 # iOS 键盘回归测试
 
-该套件在独立 UIKit 应用的文本框中操作系统安装的 YaH 键盘，检查候选选择后的实际文本。需要 Xcode、可用的 iPhone 模拟器和 PATH 中的 XcodeGen。请使用专用模拟器，脚本会为语音跳转用例撤销该模拟器上 YaH 的麦克风权限。
+该套件在独立 UIKit 应用的文本框中操作系统安装的 YaH 键盘，检查候选选择后的实际文本。需要 Xcode、可用的 iPhone 模拟器和 PATH 中的 XcodeGen。请使用专用模拟器，脚本会为麦克风权限用例撤销该模拟器上 YaH 的麦克风权限。
 
 ## 首次配置
 
 1. 启动一台 iPhone 模拟器，关闭 Simulator 菜单 **I/O → Keyboard → Connect Hardware Keyboard**。测试中的系统键盘切换器使用英文标签，建议选用英语系统。
 2. 在仓库根目录运行 `Tests/KeyboardUI/run.sh --install` 安装 YaH。在模拟器的 **Settings → General → Keyboard → Keyboards → Add New Keyboard** 中添加 **YaH**，打开 YaH 主应用一次。
-3. 在普通文本框里用地球键选中 YaH。使用内置全拼和简体开始测试。
+3. 在普通文本框里用地球键选中 YaH。使用内置全拼和简体开始测试。运行完整套件或 `VoiceUI` 前，在 **Settings → General → Keyboard → Keyboards → YaH** 中关闭 **Allow Full Access**。语音入口用例依赖此设置来验证权限提示。
 
 ## 运行
 

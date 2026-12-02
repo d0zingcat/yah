@@ -35,7 +35,7 @@ YaH 是 iOS 中文键盘和 macOS 输入法。两端内置 Rime 雾凇拼音，�
 
 用 Xcode 打开 `YaH.xcodeproj`，选择 `YaH` 构建 iOS 主应用与扩展，或选择 `YaHMac` 构建 macOS 输入法。
 
-- [设计与设备验收手册](DESIGN-AND-EXECUTION.md)
+- [系统架构与设备验收](DESIGN-AND-EXECUTION.md)
 - [iOS 键盘回归测试](Tests/KeyboardUI/README.md)
 - [TestFlight 发布流程](TESTFLIGHT.md)
 
