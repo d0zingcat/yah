@@ -1911,7 +1911,7 @@ final class KeyboardController: UIInputViewController {
                 if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
             }
             if i == 0 {
-                choice.accessibilityLabel = "\(word)，首选"
+                choice.accessibilityValue = "首选"
                 choice.accessibilityIdentifier = "candidate-strip-preferred-word:\(word)"
             } else {
                 choice.accessibilityIdentifier = "candidate-strip-first-page-word:\(i):\(word)"
