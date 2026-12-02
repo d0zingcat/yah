@@ -10,8 +10,10 @@ enum VoiceHistoryRetention {
     static let values = [0, 1, 3, 7, 30, 90]
     static let defaultDays = 7
 
-    static func displayName(_ days: Int) -> String {
-        days == 0 ? "不保存" : "\(days) 天"
+    static func displayName(_ days: Int, locale: Locale) -> String {
+        guard days > 0 else { return L10n.text("不保存", "Don’t save") }
+        let count = days.formatted(.number.locale(locale))
+        return L10n.text("\(count) 天", days == 1 ? "\(count) day" : "\(count) days")
     }
 }
 

@@ -29,11 +29,21 @@ private enum InputDashboardPalette {
 }
 
 private enum InputDashboardRange: String, CaseIterable, Identifiable, Equatable {
-    case day = "日"
-    case week = "周"
-    case month = "月"
+    case day, week, month
 
     var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .day: return L10n.text("日", "Day")
+        case .week: return L10n.text("周", "Week")
+        case .month: return L10n.text("月", "Month")
+        }
+    }
+}
+
+private func characterUnit(_ count: Int) -> String {
+    L10n.text("字", count == 1 ? "character" : "characters")
 }
 
 private struct InputDashboardBucket: Identifiable {
@@ -46,6 +56,7 @@ private struct InputDashboardBucket: Identifiable {
 
 struct InputDashboardView<Settings: View>: View {
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.locale) private var locale
     let keyboardActivated: Bool
     @Binding var showSettings: Bool
     private let settings: Settings
@@ -57,7 +68,7 @@ struct InputDashboardView<Settings: View>: View {
     }
 
     @State private var snapshot = InputStatisticsSnapshot.empty
-    @State private var loadError: String?
+    @State private var loadError: Error?
     @State private var range: InputDashboardRange = .day
     @State private var anchorDay = InputStatisticsStore.dayKey()
     @State private var followsToday = true
@@ -66,7 +77,7 @@ struct InputDashboardView<Settings: View>: View {
     @State private var showDatePicker = false
 
     private var buckets: [InputDashboardBucket] {
-        Self.buckets(range: range, anchorDay: anchorDay)
+        Self.buckets(range: range, anchorDay: anchorDay, locale: locale)
     }
 
     private var chartValues: [Int] {
@@ -106,6 +117,7 @@ struct InputDashboardView<Settings: View>: View {
     }
 
     var body: some View {
+        let level = InputStatisticsStore.level(for: snapshot.total)
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
@@ -117,7 +129,7 @@ struct InputDashboardView<Settings: View>: View {
                     keyboardStatus
 
                     HStack {
-                        Text("我的输入")
+                        Text(L10n.text("我的输入", "My typing"))
                             .font(.system(.subheadline, design: .default).weight(.semibold))
                             .foregroundStyle(.secondary)
                         Spacer()
@@ -125,7 +137,7 @@ struct InputDashboardView<Settings: View>: View {
                             showLevel = true
                         } label: {
                             HStack(spacing: 5) {
-                                Text("等级 \(InputStatisticsStore.level(for: snapshot.total))")
+                                Text(L10n.text("等级 \(level)", "Level \(level)"))
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 12, weight: .semibold))
                             }
@@ -138,7 +150,7 @@ struct InputDashboardView<Settings: View>: View {
                         }
                         .buttonStyle(.plain)
                         .frame(minHeight: 44)
-                        .accessibilityLabel("输入等级 \(InputStatisticsStore.level(for: snapshot.total))")
+                        .accessibilityLabel(L10n.text("输入等级 \(level)", "Input level \(level)"))
                     }
                     .padding(.top, -4)
                     .padding(.bottom, -14)
@@ -147,7 +159,7 @@ struct InputDashboardView<Settings: View>: View {
 
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Text("写作频率")
+                            Text(L10n.text("写作频率", "Writing activity"))
                                 .font(.system(.subheadline, design: .default).weight(.semibold))
                                 .foregroundStyle(.secondary)
                             Spacer()
@@ -162,7 +174,7 @@ struct InputDashboardView<Settings: View>: View {
             }
             .background(InputDashboardPalette.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .navigationTitle("输入统计")
+            .navigationTitle(L10n.text("输入统计", "Input statistics"))
             .navigationDestination(isPresented: $showSettings) {
                 settings
             }
@@ -202,10 +214,14 @@ struct InputDashboardView<Settings: View>: View {
                         .foregroundStyle(keyboardActivated ? Color.green : InputDashboardPalette.accent)
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(keyboardActivated ? "YaH 键盘已启用" : "尚未检测到 YaH 键盘")
+                    Text(keyboardActivated
+                         ? L10n.text("YaH 键盘已启用", "YaH Keyboard Enabled")
+                         : L10n.text("尚未检测到 YaH 键盘", "YaH Keyboard Not Detected"))
                         .font(.system(.headline, design: .default).weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text(keyboardActivated ? "可以开始记录你的输入" : "请先在系统键盘设置中启用")
+                    Text(keyboardActivated
+                         ? L10n.text("可以开始记录你的输入", "YaH is ready to track your input")
+                         : L10n.text("请先在系统键盘设置中启用", "Enable YaH in your keyboard settings"))
                         .font(.system(.subheadline))
                         .foregroundStyle(.secondary)
                 }
@@ -222,13 +238,13 @@ struct InputDashboardView<Settings: View>: View {
                     .foregroundStyle(InputDashboardPalette.accent)
                     .frame(width: 32, height: 32)
                     .background(InputDashboardPalette.accentBackground, in: RoundedRectangle(cornerRadius: 10))
-                Text("输入设置")
+                Text(L10n.text("输入设置", "Input Settings"))
                     .font(.system(.body))
                     .foregroundStyle(.primary)
                 Spacer()
                 Button { showSettings = true } label: {
                     HStack(spacing: 6) {
-                        Text("语音与方案")
+                        Text(L10n.text("语音与方案", "Voice & Schemes"))
                             .foregroundStyle(.secondary)
                         Image(systemName: "chevron.right")
                             .font(.system(size: 13, weight: .semibold))
@@ -238,7 +254,8 @@ struct InputDashboardView<Settings: View>: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("打开语音和输入方案设置")
+                .accessibilityLabel(L10n.text("打开语音和输入方案设置", "Open voice and input scheme settings"))
+                .accessibilityIdentifier("open-input-settings")
             }
         }
         .padding(18)
@@ -246,69 +263,71 @@ struct InputDashboardView<Settings: View>: View {
     }
 
     private var statisticsCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let todayCount = snapshot.day(for: InputStatisticsStore.dayKey()).total
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("累计输入")
+                    Text(L10n.text("累计输入", "Total Input"))
                         .font(.system(.caption))
                         .foregroundStyle(.secondary)
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(snapshot.total.formatted())
+                        Text(snapshot.total.formatted(.number.locale(locale)))
                             .font(.system(.largeTitle, design: .rounded).weight(.bold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
                             .minimumScaleFactor(0.6)
                             .lineLimit(1)
-                        Text("字")
+                        Text(characterUnit(snapshot.total))
                             .font(.system(.subheadline))
                             .foregroundStyle(.secondary)
                     }
                 }
                 Spacer(minLength: 12)
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text("今日")
+                    Text(L10n.text("今日", "Today"))
                         .font(.system(.caption))
                         .foregroundStyle(.secondary)
                     HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(snapshot.day(for: InputStatisticsStore.dayKey()).total.formatted())
+                        Text(todayCount.formatted(.number.locale(locale)))
                             .font(.system(.title3, design: .default).weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
-                        Text("字")
+                        Text(characterUnit(todayCount))
                             .font(.system(.footnote))
                             .foregroundStyle(.secondary)
                     }
                 }
             }
 
-            Picker("统计范围", selection: $range) {
+            Picker(L10n.text("统计范围", "Statistics Range"), selection: $range) {
                 ForEach(InputDashboardRange.allCases) { item in
-                    Text(item.rawValue).tag(item)
+                    Text(item.title).tag(item)
                 }
             }
             .pickerStyle(.segmented)
             .frame(height: 32)
             .padding(.top, 18)
-            .accessibilityLabel("日、周、月统计范围")
+            .accessibilityLabel(L10n.text("日、周、月统计范围", "Daily, weekly, or monthly statistics"))
 
             HStack {
                 Button {
                     showDatePicker = true
                 } label: {
-                    Label("选择日期", systemImage: "calendar")
+                    Label(L10n.text("选择日期", "Choose Date"), systemImage: "calendar")
                         .font(.system(.caption, design: .default).weight(.medium))
                         .foregroundStyle(InputDashboardPalette.accent)
                 }
                 .buttonStyle(.plain)
                 Spacer()
                 if let loadError {
-                    Text(loadError)
+                    Text(L10n.text("统计暂不可用：\(loadError.localizedDescription)",
+                                   "Statistics unavailable. \(loadError.localizedDescription)"))
                         .font(.system(.caption2))
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .multilineTextAlignment(.trailing)
                 } else if !snapshot.sharedStorageAvailable {
-                    Text("请开启键盘完全访问以同步统计")
+                    Text(L10n.text("请开启键盘完全访问以同步统计", "Allow Full Access for YaH to sync statistics"))
                         .font(.system(.caption2))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.trailing)
@@ -330,15 +349,18 @@ struct InputDashboardView<Settings: View>: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                metric(title: "手打", value: selectedBucketData.typed)
-                metric(title: "语音", value: selectedBucketData.voice)
-                metric(title: "合计", value: selectedValue)
+                metric(title: L10n.text("手打", "Typed"), value: selectedBucketData.typed)
+                metric(title: L10n.text("语音", "Voice"), value: selectedBucketData.voice)
+                metric(title: L10n.text("合计", "Total"), value: selectedValue)
             }
             .padding(.top, 13)
 
             Text(snapshot.sharedStorageAvailable
-                 ? "本机仅保存每日字数"
-                 : "共享不可用；键盘输入可能暂存于键盘本机。请开启完全访问后同步。本机仅保存每日字数。")
+                 ? L10n.text("本机仅保存每日字数", "YaH stores only daily character counts on this device")
+                 : L10n.text(
+                    "共享不可用；键盘输入可能暂存于键盘本机。请开启完全访问后同步。本机仅保存每日字数。",
+                    "YaH can store daily character counts in the keyboard. Allow Full Access to sync them with the app."
+                 ))
                 .font(.system(.footnote))
                 .foregroundStyle(.tertiary)
                 .padding(.top, 14)
@@ -373,7 +395,7 @@ struct InputDashboardView<Settings: View>: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(bucketDescription(for: bucket))，语音 \(valueFor(bucket, voice: true)) 字，手打 \(valueFor(bucket, voice: false)) 字，合计 \(value) 字")
+                    .accessibilityLabel(accessibilityDescription(for: bucket, total: value))
                 }
             }
             HStack(spacing: 12) {
@@ -394,7 +416,7 @@ struct InputDashboardView<Settings: View>: View {
         let first = min(snapshot.days.keys.min() ?? today, today)
         return NavigationStack {
             DatePicker(
-                "日期",
+                L10n.text("日期", "Date"),
                 selection: Binding(
                     get: { InputStatisticsStore.date(forDayKey: min(anchorDay, today)) ?? Date() },
                     set: { date in
@@ -408,11 +430,11 @@ struct InputDashboardView<Settings: View>: View {
             )
             .datePickerStyle(.graphical)
             .padding(.horizontal)
-            .navigationTitle("选择日期")
+            .navigationTitle(L10n.text("选择日期", "Choose Date"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { showDatePicker = false }
+                    Button(L10n.text("完成", "Done")) { showDatePicker = false }
                 }
             }
         }
@@ -420,7 +442,7 @@ struct InputDashboardView<Settings: View>: View {
 
     private var bucketDescription: String {
         guard buckets.indices.contains(selectedIndex) else { return "—" }
-        return Self.description(for: buckets[selectedIndex], range: range)
+        return Self.description(for: buckets[selectedIndex], range: range, locale: locale)
     }
 
     private func metric(title: String, value: Int) -> some View {
@@ -428,7 +450,7 @@ struct InputDashboardView<Settings: View>: View {
             Text(title)
                 .font(.system(.caption))
                 .foregroundStyle(.secondary)
-            Text(value.formatted())
+            Text(value.formatted(.number.locale(locale)))
                 .font(.system(.headline, design: .default).weight(.semibold))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
@@ -453,7 +475,7 @@ struct InputDashboardView<Settings: View>: View {
                     snapshot = value
                     loadError = nil
                 case .failure(let error):
-                    loadError = "统计暂不可用：\(error.localizedDescription)"
+                    loadError = error
                 }
             }
         }
@@ -481,11 +503,17 @@ struct InputDashboardView<Settings: View>: View {
         }
     }
 
-    private func bucketDescription(for bucket: InputDashboardBucket) -> String {
-        Self.description(for: bucket, range: range)
+    private func accessibilityDescription(for bucket: InputDashboardBucket, total: Int) -> String {
+        let date = Self.description(for: bucket, range: range, locale: locale)
+        let voice = valueFor(bucket, voice: true)
+        let typed = valueFor(bucket, voice: false)
+        return L10n.text(
+            "\(date)，语音 \(voice) 字，手打 \(typed) 字，合计 \(total) 字",
+            "\(date), voice \(voice) \(characterUnit(voice)), typed \(typed) \(characterUnit(typed)), total \(total) \(characterUnit(total))"
+        )
     }
 
-    private static func buckets(range: InputDashboardRange, anchorDay: Int) -> [InputDashboardBucket] {
+    private static func buckets(range: InputDashboardRange, anchorDay: Int, locale: Locale) -> [InputDashboardBucket] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         calendar.firstWeekday = 2
@@ -504,6 +532,10 @@ struct InputDashboardView<Settings: View>: View {
             starts = (-6...0).compactMap { calendar.date(byAdding: .month, value: $0, to: current) }
         }
 
+        let monthFormatter = range == .month ? DateFormatter() : nil
+        monthFormatter?.calendar = calendar
+        monthFormatter?.locale = locale
+        monthFormatter?.setLocalizedDateFormatFromTemplate("MMM")
         return starts.map { start in
             let startKey = InputStatisticsStore.dayKey(for: start)
             let endDate: Date
@@ -517,27 +549,31 @@ struct InputDashboardView<Settings: View>: View {
             let parts = calendar.dateComponents([.month, .day], from: start)
             let label = range == .day ? "\(parts.day ?? 0)" : range == .week
                 ? "\(parts.month ?? 0).\(parts.day ?? 0)"
-                : "\(parts.month ?? 0)月"
+                : monthFormatter?.string(from: start) ?? ""
             return InputDashboardBucket(start: startKey, end: InputStatisticsStore.dayKey(for: endDate), label: label)
         }
     }
 
-    private static func description(for bucket: InputDashboardBucket, range: InputDashboardRange) -> String {
+    private static func description(for bucket: InputDashboardBucket, range: InputDashboardRange, locale: Locale) -> String {
         guard let start = InputStatisticsStore.date(forDayKey: bucket.start),
               let end = InputStatisticsStore.date(forDayKey: bucket.end) else { return "—" }
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.timeZone = .current
-        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.locale = locale
         switch range {
         case .day:
-            formatter.dateFormat = "yyyy年M月d日"
+            formatter.setLocalizedDateFormatFromTemplate("yMMMd")
             return formatter.string(from: start)
         case .week:
-            formatter.dateFormat = "yyyy.M.d"
-            return "\(formatter.string(from: start)) – \(formatter.string(from: end))"
+            let interval = DateIntervalFormatter()
+            interval.calendar = formatter.calendar
+            interval.timeZone = formatter.timeZone
+            interval.locale = formatter.locale
+            interval.dateTemplate = "yMMMd"
+            return interval.string(from: start, to: end)
         case .month:
-            formatter.dateFormat = "yyyy年M月"
+            formatter.setLocalizedDateFormatFromTemplate("yMMM")
             return formatter.string(from: start)
         }
     }
@@ -547,6 +583,7 @@ private struct InputHeatmapCard: View {
     let snapshot: InputStatisticsSnapshot
     let onSelectDay: (Int) -> Void
 
+    @Environment(\.locale) private var locale
     @State private var selectedDay: Int?
     @State private var layout: HeatmapLayout = .make(
         width: min(UIScreen.main.bounds.width, 620) - 40 - 36
@@ -605,13 +642,19 @@ private struct InputHeatmapCard: View {
 
     var body: some View {
         let heatmap = self.heatmap
+        let weeks = layout.weeks.formatted(.number.locale(locale))
+        let days = heatmap.activeDays.formatted(.number.locale(locale))
+        let longest = heatmap.longestStreak.formatted(.number.locale(locale))
+        let current = heatmap.currentStreak.formatted(.number.locale(locale))
+        let weeksLabel = L10n.text("近 \(weeks) 周", "Last \(weeks) weeks")
+        let daysLabel = L10n.text("\(days) 天有输入", heatmap.activeDays == 1 ? "\(days) active day" : "\(days) active days")
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("近 \(layout.weeks) 周")
+                Text(weeksLabel)
                     .font(.system(.caption))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(heatmap.activeDays) 天有输入")
+                Text(daysLabel)
                     .font(.system(.caption))
                     .foregroundStyle(.secondary)
             }
@@ -635,7 +678,8 @@ private struct InputHeatmapCard: View {
             }
 
             HStack {
-                Text("最长连续 \(heatmap.longestStreak) 天 · 当前连续 \(heatmap.currentStreak) 天")
+                Text(L10n.text("最长连续 \(longest) 天 · 当前连续 \(current) 天",
+                               "Streaks in days · Longest \(longest) · Current \(current)"))
                     .font(.system(.caption2))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -645,14 +689,18 @@ private struct InputHeatmapCard: View {
         .padding(18)
         .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("写作频率，近\(layout.weeks)周，\(heatmap.activeDays)天有输入")
+        .accessibilityLabel(L10n.text("写作频率，\(weeksLabel)，\(daysLabel)", "Writing activity, \(weeksLabel), \(daysLabel)"))
+        .accessibilityIdentifier("writing-heatmap")
     }
 
     private func monthLabelsRow(heatmap: InputStatisticsHeatmap) -> some View {
-        ZStack(alignment: .topLeading) {
+        var calendar = Self.heatmapCalendar
+        calendar.locale = locale
+        let monthNames = calendar.shortMonthSymbols
+        return ZStack(alignment: .topLeading) {
             Color.clear
             ForEach(heatmap.monthLabels, id: \.column) { label in
-                Text(label.text)
+                Text(monthNames[label.month - 1])
                     .font(.system(.caption2))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -669,11 +717,11 @@ private struct InputHeatmapCard: View {
             VStack(spacing: Self.spacing) {
                 ForEach(0..<7, id: \.self) { row in
                     if row == 0 {
-                        weekdayText("一")
+                        weekdayText(L10n.text("一", "Mo"), label: L10n.text("星期一", "Monday"))
                     } else if row == 2 {
-                        weekdayText("三")
+                        weekdayText(L10n.text("三", "We"), label: L10n.text("星期三", "Wednesday"))
                     } else if row == 4 {
-                        weekdayText("五")
+                        weekdayText(L10n.text("五", "Fr"), label: L10n.text("星期五", "Friday"))
                     } else {
                         Color.clear
                             .frame(width: Self.weekdayWidth, height: layout.cell)
@@ -691,11 +739,14 @@ private struct InputHeatmapCard: View {
         .accessibilityElement(children: .contain)
     }
 
-    private func weekdayText(_ text: String) -> some View {
+    private func weekdayText(_ text: String, label: String) -> some View {
         Text(text)
             .font(.system(.caption2))
             .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.75)
             .frame(width: Self.weekdayWidth, height: layout.cell)
+            .accessibilityLabel(label)
     }
 
     @ViewBuilder
@@ -703,6 +754,9 @@ private struct InputHeatmapCard: View {
         if let cell {
             let isToday = cell.dayKey == today
             let isSelected = cell.dayKey == selectedDay
+            let date = InputStatisticsStore.date(forDayKey: cell.dayKey)
+            let dateText = date?.formatted(.dateTime.month(.wide).day().locale(locale)) ?? "—"
+            let count = characterCount(cell.total)
             Button {
                 selectedDay = cell.dayKey
                 onSelectDay(cell.dayKey)
@@ -722,7 +776,7 @@ private struct InputHeatmapCard: View {
             }
             .buttonStyle(.plain)
             .contentShape(Rectangle())
-            .accessibilityLabel("\(cell.dayKey / 100 % 100)月\(cell.dayKey % 100)日，\(cell.total.formatted()) 字")
+            .accessibilityLabel(L10n.text("\(dateText)，\(count)", "\(dateText), \(count)"))
         } else {
             Color.clear
                 .frame(width: layout.cell, height: layout.cell)
@@ -730,18 +784,23 @@ private struct InputHeatmapCard: View {
     }
 
     private func selectedDayLine(dayKey: Int) -> some View {
-        let dateText = "\(dayKey / 10_000)年\(dayKey / 100 % 100)月\(dayKey % 100)日"
+        let date = InputStatisticsStore.date(forDayKey: dayKey)
+        let dateText = date?.formatted(.dateTime.year().month(.abbreviated).day().locale(locale)) ?? "—"
         let total = snapshot.days[dayKey]?.total ?? 0
-        let text = total > 0 ? "\(dateText) · \(total.formatted()) 字" : "\(dateText) · 无输入"
-        return Text(text)
+        let detail = total > 0 ? characterCount(total) : L10n.text("无输入", "No input")
+        return Text("\(dateText) · \(detail)")
             .font(.system(.caption))
             .foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func characterCount(_ total: Int) -> String {
+        "\(total.formatted(.number.locale(locale))) \(characterUnit(total))"
+    }
+
     private var legendRow: some View {
         HStack(spacing: 3) {
-            Text("少")
+            Text(L10n.text("少", "Less"))
                 .font(.system(.caption2))
                 .foregroundStyle(.tertiary)
             ForEach(0..<5, id: \.self) { level in
@@ -749,17 +808,18 @@ private struct InputHeatmapCard: View {
                     .fill(Self.color(for: level))
                     .frame(width: 12, height: 12)
             }
-            Text("多")
+            Text(L10n.text("多", "More"))
                 .font(.system(.caption2))
                 .foregroundStyle(.tertiary)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("图例：少到多")
+        .accessibilityLabel(L10n.text("图例：少到多", "Legend, less to more"))
     }
 }
 
 struct InputLevelView: View {
     let snapshot: InputStatisticsSnapshot
+    @Environment(\.locale) private var locale
     @State private var expandedRanges: Set<Int> = []
 
     private var level: Int { InputStatisticsStore.level(for: snapshot.total) }
@@ -772,10 +832,11 @@ struct InputLevelView: View {
     private var maxLevel: Int { ((level - 1) / 10 + 2) * 10 }
 
     var body: some View {
-        ScrollView {
+        let progressLabel = progress.formatted(.percent.precision(.fractionLength(1)).locale(locale))
+        return ScrollView {
             VStack(alignment: .leading, spacing: 22) {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text("等级 \(level)")
+                    Text(L10n.text("等级 \(level)", "Level \(level)"))
                         .font(.system(.largeTitle, design: .default).weight(.bold))
                         .foregroundStyle(.primary)
 
@@ -787,12 +848,12 @@ struct InputLevelView: View {
                         }
                     }
                     .frame(height: 4)
-                    .accessibilityLabel("本级进度 \(progress.formatted(.percent.precision(.fractionLength(1))))")
+                    .accessibilityLabel(L10n.text("本级进度 \(progressLabel)", "Level progress \(progressLabel)"))
 
                     HStack {
-                        Text("本级进度")
+                        Text(L10n.text("本级进度", "Level Progress"))
                         Spacer()
-                        Text(progress.formatted(.percent.precision(.fractionLength(1))))
+                        Text(progressLabel)
                             .monospacedDigit()
                     }
                     .font(.system(.subheadline))
@@ -800,26 +861,26 @@ struct InputLevelView: View {
 
                     Rectangle().fill(InputDashboardPalette.separator).frame(height: 1 / UIScreen.main.scale)
 
-                    levelMetric("累计输入", value: snapshot.total)
+                    levelMetric(L10n.text("累计输入", "Total Input"), value: snapshot.total)
                     Rectangle().fill(InputDashboardPalette.separator).frame(height: 1 / UIScreen.main.scale)
-                    levelMetric("距下一级", value: max(0, nextThreshold - snapshot.total))
+                    levelMetric(L10n.text("距下一级", "To Next Level"), value: max(0, nextThreshold - snapshot.total))
                 }
                 .padding(20)
                 .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 26))
 
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionTitle("输入构成")
+                    sectionTitle(L10n.text("输入构成", "Input Breakdown"))
                     VStack(spacing: 0) {
-                        breakdownRow("累计手打", value: snapshot.typed)
+                        breakdownRow(L10n.text("累计手打", "Typed"), value: snapshot.typed)
                         Rectangle().fill(InputDashboardPalette.separator).frame(height: 1 / UIScreen.main.scale)
-                        breakdownRow("累计语音", value: snapshot.voice)
+                        breakdownRow(L10n.text("累计语音", "Voice"), value: snapshot.voice)
                     }
                     .padding(.horizontal, 18)
                     .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionTitle("全部等级")
+                    sectionTitle(L10n.text("全部等级", "All Levels"))
                     VStack(spacing: 0) {
                         ForEach(Array(stride(from: 1, through: maxLevel, by: 10)), id: \.self) { lower in
                             levelRangeRow(lower: lower, upper: lower + 9)
@@ -847,7 +908,7 @@ struct InputLevelView: View {
             .frame(maxWidth: .infinity)
         }
         .background(InputDashboardPalette.background.ignoresSafeArea())
-        .navigationTitle("输入等级")
+        .navigationTitle(L10n.text("输入等级", "Input Level"))
         .navigationBarTitleDisplayMode(.large)
         .onAppear {
             let currentRange = ((level - 1) / 10) * 10 + 1
@@ -859,7 +920,7 @@ struct InputLevelView: View {
         HStack {
             Text(title).foregroundStyle(.primary)
             Spacer()
-            Text("\(value.formatted()) 字")
+            Text("\(value.formatted(.number.locale(locale))) \(characterUnit(value))")
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
@@ -877,7 +938,7 @@ struct InputLevelView: View {
         HStack {
             Text(title).foregroundStyle(.primary)
             Spacer()
-            Text("\(value.formatted()) 字")
+            Text("\(value.formatted(.number.locale(locale))) \(characterUnit(value))")
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
         }
@@ -889,8 +950,12 @@ struct InputLevelView: View {
         let reached = min(upper, level) - lower + 1
         let capped = max(0, reached)
         let completed = snapshot.total >= InputStatisticsStore.threshold(for: upper + 1)
+        let expanded = expandedRanges.contains(lower)
+        let formattedLower = InputStatisticsStore.threshold(for: lower).formatted(.number.locale(locale))
+        let formattedUpper = InputStatisticsStore.threshold(for: upper + 1).formatted(.number.locale(locale))
+        let expansionLabel = expanded ? L10n.text("收起", "Collapse") : L10n.text("展开", "Expand")
         return Button {
-            if expandedRanges.contains(lower) { expandedRanges.remove(lower) }
+            if expanded { expandedRanges.remove(lower) }
             else { expandedRanges.insert(lower) }
         } label: {
             HStack(spacing: 12) {
@@ -908,18 +973,18 @@ struct InputLevelView: View {
                 }
                 .frame(width: 26, height: 26)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("等级 \(lower)–\(upper)")
+                    Text(L10n.text("等级 \(lower)–\(upper)", "Levels \(lower)–\(upper)"))
                         .font(.system(.body, design: .default).weight(.semibold))
                         .foregroundStyle(.primary)
-                    Text("\(InputStatisticsStore.threshold(for: lower).formatted())–\(InputStatisticsStore.threshold(for: upper + 1).formatted()) 字")
+                    Text(L10n.text("\(formattedLower)–\(formattedUpper) 字", "\(formattedLower)–\(formattedUpper) characters"))
                         .font(.system(.footnote))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(completed ? "已完成" : "\(capped)/10")
+                Text(completed ? L10n.text("已完成", "Completed") : "\(capped)/10")
                     .font(.system(.subheadline, design: .default).weight(.medium))
                     .foregroundStyle(completed ? .secondary : InputDashboardPalette.accent)
-                Image(systemName: expandedRanges.contains(lower) ? "chevron.down" : "chevron.right")
+                Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.primary)
             }
@@ -927,22 +992,27 @@ struct InputLevelView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("等级 \(lower) 到 \(upper)，\(capped) 级已达成，\(expandedRanges.contains(lower) ? "收起" : "展开")")
+        .accessibilityLabel(L10n.text(
+            "等级 \(lower) 到 \(upper)，\(capped) 级已达成，\(expansionLabel)",
+            "Levels \(lower) to \(upper), \(capped) of 10 reached, \(expansionLabel)"
+        ))
     }
 
     private func levelRow(_ item: Int) -> some View {
         let isCurrent = item == level
-        let reached = snapshot.total >= InputStatisticsStore.threshold(for: item)
+        let threshold = InputStatisticsStore.threshold(for: item)
+        let reached = snapshot.total >= threshold
+        let formattedThreshold = threshold.formatted(.number.locale(locale))
         return HStack(spacing: 10) {
             Image(systemName: reached ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 20))
                 .foregroundStyle(reached ? InputDashboardPalette.accent : Color.secondary.opacity(0.45))
                 .frame(width: 26)
-            Text("等级 \(item)")
+            Text(L10n.text("等级 \(item)", "Level \(item)"))
                 .font(.system(.body, design: .default).weight(isCurrent ? .semibold : .regular))
                 .foregroundStyle(isCurrent ? InputDashboardPalette.accent : .primary)
             if isCurrent {
-                Text("当前")
+                Text(L10n.text("当前", "Current"))
                     .font(.system(.caption, design: .default).weight(.semibold))
                     .foregroundStyle(InputDashboardPalette.accent)
                     .padding(.horizontal, 9)
@@ -950,7 +1020,7 @@ struct InputLevelView: View {
                     .background(InputDashboardPalette.accentBackground, in: Capsule())
             }
             Spacer(minLength: 4)
-            Text("累计 \(InputStatisticsStore.threshold(for: item).formatted()) 字")
+            Text(L10n.text("累计 \(formattedThreshold) 字", "\(formattedThreshold) \(characterUnit(threshold)) total"))
                 .font(.system(.footnote))
                 .foregroundStyle(.secondary)
                 .monospacedDigit()

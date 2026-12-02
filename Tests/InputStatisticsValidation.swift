@@ -195,9 +195,10 @@ enum InputStatisticsValidation {
         expect(todayHeatmap.activeDays == 8)
 
         // Month labels land on the first column whose Monday-week holds the 1st.
-        // Trailing-edge rule drops column > weeks - 3, so the 12月 label at
+        // Trailing-edge rule drops column > weeks - 3, so the December label at
         // column 19 of this 20-week grid (19 > 20 - 3) is excluded.
-        expect(emptyHeatmap.monthLabels.map { "\($0.column):\($0.text)" } == ["1:8月", "6:9月", "10:10月", "14:11月"])
+        expect(emptyHeatmap.monthLabels.map(\.column) == [1, 6, 10, 14])
+        expect(emptyHeatmap.monthLabels.map(\.month) == [8, 9, 10, 11])
         for label in emptyHeatmap.monthLabels {
             let mondayDate = heatmapDate(forDayKey: emptyHeatmap.columns[label.column][0]!.dayKey)
             var holdsFirst = false
@@ -206,7 +207,7 @@ enum InputStatisticsValidation {
                 let parts = heatmapCalendar.dateComponents([.day, .month], from: date)
                 if parts.day == 1 {
                     holdsFirst = true
-                    expect("\(parts.month!)月" == label.text)
+                    expect(parts.month == label.month)
                 }
             }
             expect(holdsFirst)
@@ -222,14 +223,13 @@ enum InputStatisticsValidation {
         if let first = wideHeatmap.monthLabels.first, first.column == 0 {
             expect(wideHeatmap.monthLabels[1].column - first.column > 3)
         }
-        // Trailing-edge rule drops the 12月 label at the last column (52 > 53 - 3),
-        // so 11月 is the last visible label on the full-year window.
-        expect(wideHeatmap.monthLabels.last?.text == "11月")
-        // 21-week grid from the simulator screenshot: the 12月 label at
-        // column 20 (20 > 21 - 3) is dropped while 8月..11月 remain.
+        // Trailing-edge rule drops the December label at the last column (52 > 53 - 3),
+        // so November is the last visible label on the full-year window.
+        expect(wideHeatmap.monthLabels.last?.month == 11)
+        // 21-week grid from the simulator screenshot: the December label at
+        // column 20 (20 > 21 - 3) is dropped while August through November remain.
         let edgeHeatmap = InputStatisticsHeatmap(days: [:], endingOn: heatmapToday, weeks: 21, calendar: heatmapCalendar)
-        expect(!edgeHeatmap.monthLabels.contains(where: { $0.text == "12月" }))
-        expect(edgeHeatmap.monthLabels.map { $0.text } == ["8月", "9月", "10月", "11月"])
+        expect(edgeHeatmap.monthLabels.map(\.month) == [8, 9, 10, 11])
 
         print("Input statistics boundary validation passed.")
     }

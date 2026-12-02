@@ -42,7 +42,8 @@ final class SegmentEditing: KeyboardUITest {
     }
 
     func testUnicodeThenMixedTyping() {
-        for key in ["Shift","U","123","4","ABC","e","123","2","ABC","d","中"] { tap(key) }
+        for key in ["Shift", "U", "123", "4", "ABC", "e", "123", "2", "ABC", "d"] { tap(key) }
+        candidateButton("中").tap()
         XCTAssertEqual(field.value as? String, "中")
         type("woyongchatg")
         candidateButton("我用ChatGPT").tap()

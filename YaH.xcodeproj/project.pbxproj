@@ -8,6 +8,166 @@
 	<string>56</string>
 	<key>objects</key>
 	<dict>
+		<key>F50000000000000000000001</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>sourcecode.swift</string>
+			<key>path</key><string>Shared/Localization.swift</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000002</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000001</string></dict>
+		<key>F50000000000000000000003</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000001</string></dict>
+		<key>F50000000000000000000004</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000001</string></dict>
+		<key>F50000000000000000000005</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000001</string></dict>
+		<key>F50000000000000000000020</key>
+		<dict>
+			<key>isa</key><string>PBXVariantGroup</string>
+			<key>children</key>
+			<array>
+				<string>F50000000000000000000022</string>
+				<string>F50000000000000000000023</string>
+			</array>
+			<key>name</key><string>Localizable.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000021</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000020</string></dict>
+		<key>F50000000000000000000022</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>en</string>
+			<key>path</key><string>Host/en.lproj/Localizable.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000023</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>zh-Hans</string>
+			<key>path</key><string>Host/zh-Hans.lproj/Localizable.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000024</key>
+		<dict>
+			<key>isa</key><string>PBXVariantGroup</string>
+			<key>children</key>
+			<array>
+				<string>F50000000000000000000026</string>
+				<string>F50000000000000000000027</string>
+			</array>
+			<key>name</key><string>InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000025</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000024</string></dict>
+		<key>F50000000000000000000026</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>en</string>
+			<key>path</key><string>Host/en.lproj/InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000027</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>zh-Hans</string>
+			<key>path</key><string>Host/zh-Hans.lproj/InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000028</key>
+		<dict>
+			<key>isa</key><string>PBXVariantGroup</string>
+			<key>children</key>
+			<array>
+				<string>F5000000000000000000002A</string>
+				<string>F5000000000000000000002B</string>
+			</array>
+			<key>name</key><string>InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000029</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000028</string></dict>
+		<key>F5000000000000000000002A</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>en</string>
+			<key>path</key><string>Keyboard/en.lproj/InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F5000000000000000000002B</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>zh-Hans</string>
+			<key>path</key><string>Keyboard/zh-Hans.lproj/InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F5000000000000000000002C</key>
+		<dict>
+			<key>isa</key><string>PBXVariantGroup</string>
+			<key>children</key>
+			<array>
+				<string>F5000000000000000000002E</string>
+				<string>F5000000000000000000002F</string>
+			</array>
+			<key>name</key><string>Localizable.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F5000000000000000000002D</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F5000000000000000000002C</string></dict>
+		<key>F5000000000000000000002E</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>en</string>
+			<key>path</key><string>YahLiveActivity/en.lproj/Localizable.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F5000000000000000000002F</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>zh-Hans</string>
+			<key>path</key><string>YahLiveActivity/zh-Hans.lproj/Localizable.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000030</key>
+		<dict>
+			<key>isa</key><string>PBXVariantGroup</string>
+			<key>children</key>
+			<array>
+				<string>F50000000000000000000032</string>
+				<string>F50000000000000000000033</string>
+			</array>
+			<key>name</key><string>InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000031</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000030</string></dict>
+		<key>F50000000000000000000032</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>en</string>
+			<key>path</key><string>YahLiveActivity/en.lproj/InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>F50000000000000000000033</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>text.plist.strings</string>
+			<key>name</key><string>zh-Hans</string>
+			<key>path</key><string>YahLiveActivity/zh-Hans.lproj/InfoPlist.strings</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
 		<key>A91C78F4E6384C6DA4200001</key>
 		<dict>
 			<key>isa</key>
@@ -37,15 +197,15 @@
 		</dict>
 		<key>F40000000000000000000004</key>
 		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F40000000000000000000003</string></dict>
-		<key>F50000000000000000000001</key>
+		<key>F60000000000000000000001</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
 			<key>lastKnownFileType</key><string>sourcecode.swift</string>
 			<key>path</key><string>Shared/VoiceHistory.swift</string>
 			<key>sourceTree</key><string>&lt;group&gt;</string>
 		</dict>
-		<key>F50000000000000000000002</key>
-		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F50000000000000000000001</string></dict>
+		<key>F60000000000000000000002</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>F60000000000000000000001</string></dict>
 		<key>F30000000000000000000001</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
@@ -180,6 +340,8 @@
 				<string>000000000000000000000006</string>
 				<string>000000000000000000000007</string>
 				<string>00000000000000000000002A</string>
+				<string>F60000000000000000000002</string>
+				<string>F50000000000000000000002</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -338,6 +500,7 @@
 				<string>00000000000000000000007D</string>
 				<string>F30000000000000000000005</string>
 				<string>F30000000000000000000008</string>
+				<string>F50000000000000000000003</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -507,7 +670,8 @@
 				<string>F30000000000000000000007</string>
 				<string>F40000000000000000000002</string>
 				<string>F40000000000000000000004</string>
-				<string>F50000000000000000000002</string>
+				<string>F60000000000000000000002</string>
+				<string>F50000000000000000000004</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -702,7 +866,7 @@
 				<string>000000000000000000000073</string>
 				<string>F30000000000000000000001</string>
 				<string>F30000000000000000000003</string>
-				<string>F50000000000000000000001</string>
+				<string>F60000000000000000000001</string>
 				<string>F30000000000000000000006</string>
 				<string>F40000000000000000000001</string>
 				<string>F40000000000000000000003</string>
@@ -712,6 +876,12 @@
 				<string>F20000000000000000000010</string>
 				<string>F20000000000000000000011</string>
 				<string>F20000000000000000000015</string>
+				<string>F50000000000000000000001</string>
+				<string>F50000000000000000000020</string>
+				<string>F50000000000000000000024</string>
+				<string>F50000000000000000000028</string>
+				<string>F5000000000000000000002C</string>
+				<string>F50000000000000000000030</string>
 			</array>
 			<key>isa</key>
 			<string>PBXGroup</string>
@@ -962,6 +1132,7 @@
 			<array>
 				<string>000000000000000000000035</string>
 				<string>F100000000000000000000C4</string>
+				<string>F50000000000000000000029</string>
 			</array>
 			<key>isa</key>
 			<string>PBXResourcesBuildPhase</string>
@@ -1055,6 +1226,8 @@
 			<array>
 				<string>000000000000000000000040</string>
 				<string>000000000000000000000061</string>
+				<string>F50000000000000000000021</string>
+				<string>F50000000000000000000025</string>
 			</array>
 			<key>isa</key>
 			<string>PBXResourcesBuildPhase</string>
@@ -1255,7 +1428,7 @@
 		<dict>
 			<key>isa</key><string>PBXSourcesBuildPhase</string>
 			<key>buildActionMask</key><integer>2147483647</integer>
-			<key>files</key><array><string>F20000000000000000000005</string><string>F20000000000000000000006</string><string>F20000000000000000000007</string></array>
+			<key>files</key><array><string>F20000000000000000000005</string><string>F20000000000000000000006</string><string>F20000000000000000000007</string><string>F50000000000000000000005</string></array>
 			<key>runOnlyForDeploymentPostprocessing</key><integer>0</integer>
 		</dict>
 		<key>F20000000000000000000016</key>
@@ -1379,7 +1552,7 @@
 		<dict>
 			<key>isa</key><string>PBXResourcesBuildPhase</string>
 			<key>buildActionMask</key><integer>2147483647</integer>
-			<key>files</key><array/>
+			<key>files</key><array><string>F5000000000000000000002D</string><string>F50000000000000000000031</string></array>
 			<key>runOnlyForDeploymentPostprocessing</key><integer>0</integer>
 		</dict>
 		<key>F20000000000000000000015</key>

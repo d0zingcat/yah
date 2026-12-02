@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
 	<string>YaH</string>
 	<key>CFBundleExecutable</key>
@@ -33,7 +35,7 @@
 		<string>KeyboardController</string>
 	</dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>使用麦克风录制你主动说出的语音，并发送到配置的转写服务。</string>
+	<string>YaH records your dictation and sends it to your configured transcription service.</string>
 	<key>YahKeychainAccessGroup</key>
 	<string>$(AppIdentifierPrefix)local.yah.shared</string>
 </dict>
