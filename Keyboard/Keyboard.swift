@@ -823,6 +823,7 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        resetTransientInteractionState()
         lastDeliveryLookup = nil
         if let token = voiceStateToken { notify_cancel(token); voiceStateToken = nil }
         var stateToken: Int32 = 0
@@ -873,10 +874,35 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        keyPreview.dismiss()
-        stopBackspaceRepeat()
+        resetTransientInteractionState()
+        closeCandidates()
+        closeSettings()
+        voicePanel.hide()
         isKeyboardVisible = false
         visibleSince = nil
+    }
+
+    private func resetTransientInteractionState() {
+        keyPreview.dismiss()
+        stopBackspaceRepeat()
+        clearButtonHighlights(in: view)
+    }
+
+    private func clearButtonHighlights(in root: UIView) {
+        for subview in root.subviews {
+            if let button = subview as? UIButton {
+                if button.isTracking {
+                    button.cancelTracking(with: nil)
+                }
+                if button.isHighlighted {
+                    button.isHighlighted = false
+                    button.updateConfiguration()
+                }
+            }
+            if !subview.subviews.isEmpty {
+                clearButtonHighlights(in: subview)
+            }
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {
