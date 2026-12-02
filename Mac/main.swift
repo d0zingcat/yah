@@ -44,6 +44,15 @@ class YahController: IMKInputController {
             case 51: composition.backspace()
             case 53: composition.clear()
             default:
+                if event.keyCode == 36, !composition.hasSelectedSegment {
+                    // Return commits the literal keystrokes, matching Rime's
+                    // commit_raw_input binding and the iOS keyboard. Space
+                    // still confirms the first candidate.
+                    let raw = composition.spelling
+                    composition.clear()
+                    client.insertText(raw, replacementRange: replacement)
+                    return true
+                }
                 let index = key == " " || event.keyCode == 36 ? 0 : (Int(key) ?? 0) - 1
                 guard composition.candidates.indices.contains(index) else {
                     commitComposition(sender)
