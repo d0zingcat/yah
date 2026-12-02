@@ -1,4 +1,17 @@
 import Foundation
+import OSLog
+
+private let voiceAppGroup = "group.local.yah.voice"
+
+private func voiceContainer() -> URL? {
+    #if VOICE_HANDOFF_VALIDATION
+    return ProcessInfo.processInfo.environment["YAH_VOICE_VALIDATION_DIRECTORY"].map {
+        URL(fileURLWithPath: $0, isDirectory: true)
+    }
+    #else
+    return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: voiceAppGroup)
+    #endif
+}
 
 struct VoiceHandoff: Codable {
     static let urlScheme = "dev.d0zingcat.yah.voice"
@@ -13,72 +26,56 @@ struct VoiceHandoff: Codable {
     let expires: Date
     let recordingID: UUID?
 
-    private static func file(_ name: String = "pending-transcript.json") throws -> URL {
-        guard let directory = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.local.yah.voice"
-        ) else { throw CocoaError(.fileReadNoPermission) }
-        return directory.appendingPathComponent(name)
-    }
-
     // Only the containing app issues and consumes tickets. An ordinary external link can open
     // the settings screen, but only an unused ticket from our app group can begin recording.
     static func keyboardTicket() -> UUID? {
-        guard let url = try? file("keyboard-ticket"), let data = try? Data(contentsOf: url),
-              let value = String(data: data, encoding: .utf8) else { return nil }
-        return UUID(uuidString: value)
+        guard let data = Store.readData(.ticket) else { return nil }
+        guard let value = String(data: data, encoding: .utf8), let ticket = UUID(uuidString: value) else {
+            Store.report(.ticket, .decode, .invalidData)
+            return nil
+        }
+        return ticket
     }
 
     static func issueKeyboardTicket() throws {
-        try Data(UUID().uuidString.utf8).write(to: file("keyboard-ticket"), options: [.atomic, .completeFileProtection])
+        try Store.writeData(Data(UUID().uuidString.utf8), to: .ticket)
     }
 
     @MainActor static func acceptKeyboardLink(_ url: URL) -> Bool {
         guard url.scheme == urlScheme, ["start", "standby", "resume"].contains(url.host),
               let ticket = UUID(uuidString: url.lastPathComponent), ticket == keyboardTicket() else { return false }
-        do { try issueKeyboardTicket(); return true }
-        catch { return false }
+        do {
+            try issueKeyboardTicket()
+            Store.transition(.keyboardLinkAccepted)
+            return true
+        } catch { return false }
     }
 
     static func publish(_ text: String, recordingID: UUID? = nil) throws {
         clearExpired()
         let item = VoiceHandoff(id: UUID(), text: text, expires: Date().addingTimeInterval(300), recordingID: recordingID)
-        let data = try JSONEncoder().encode(item)
-        if let recordingID {
-            let folder = try file("voice-results")
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                    attributes: [.protectionKey: FileProtectionType.complete])
-            try data.write(to: folder.appendingPathComponent(recordingID.uuidString), options: [.atomic, .completeFileProtection])
-        }
-        try data.write(to: file(), options: [.atomic, .completeFileProtection])
+        let data = try Store.encode(item, for: .transcript)
+        if let recordingID { try Store.writeResult(data, for: recordingID) }
+        try Store.writeData(data, to: .transcript)
         notifyStateChanged()
+        Store.transition(.transcriptPublished)
     }
 
     static func pending() -> VoiceHandoff? {
-        guard let url = try? file(), let data = try? Data(contentsOf: url),
-              let item = try? JSONDecoder().decode(Self.self, from: data),
-              item.expires > Date() else { return nil }
+        guard let item = Store.read(Self.self, .transcript), item.expires > Date() else { return nil }
         return item
     }
 
     static func pending(for recording: UUID) -> VoiceHandoff? {
-        guard let folder = try? file("voice-results"),
-              let data = try? Data(contentsOf: folder.appendingPathComponent(recording.uuidString)),
-              let item = try? JSONDecoder().decode(Self.self, from: data),
+        guard let item = Store.read(Self.self, .results, resultID: recording),
               item.recordingID == recording, item.expires > Date() else { return nil }
         return item
     }
 
     // Only the containing app clears the shared file. The keyboard reads it.
     static func clearExpired() {
-        if let folder = try? file("voice-results"),
-           let urls = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) {
-            let cutoff = Date().addingTimeInterval(-300)
-            for url in urls {
-                if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
-                   date <= cutoff { try? FileManager.default.removeItem(at: url) }
-            }
-        }
-        if pending() == nil, let url = try? file() { try? FileManager.default.removeItem(at: url) }
+        Store.pruneResults()
+        if pending() == nil { try? Store.remove(.transcript) }
     }
 }
 
@@ -113,13 +110,12 @@ extension VoiceHandoff {
     }
 
     static func publishRecording(_ recording: Recording) throws {
-        try JSONEncoder().encode(recording).write(to: file("voice-session.json"), options: [.atomic, .completeFileProtection])
+        try Store.write(recording, .recording)
         notifyStateChanged()
     }
 
     static func activeRecording() -> Recording? {
-        guard let url = try? file("voice-session.json"), let data = try? Data(contentsOf: url),
-              let recording = try? JSONDecoder().decode(Recording.self, from: data),
+        guard let recording = Store.read(Recording.self, .recording),
               (0..<5).contains(Date().timeIntervalSince(recording.updated)) else { return nil }
         return recording
     }
@@ -136,27 +132,25 @@ extension VoiceHandoff {
 
     // Only the identifier crosses the app group. Audio stays in the containing app.
     static func publishRecovery(_ recording: UUID, expires: Date) throws {
-        let data = try JSONEncoder().encode(Recovery(recording: recording, expires: expires))
-        try data.write(to: file("voice-recovery.json"), options: [.atomic, .completeFileProtection])
+        try Store.write(Recovery(recording: recording, expires: expires), .recovery)
+        Store.transition(.recoveryPublished)
     }
 
     static func recovery() -> Recovery? {
-        guard let url = try? file("voice-recovery.json"), let data = try? Data(contentsOf: url),
-              let job = try? JSONDecoder().decode(Recovery.self, from: data), job.expires > Date() else { return nil }
+        guard let job = Store.read(Recovery.self, .recovery), job.expires > Date() else { return nil }
         return job
     }
 
     static func clearRecovery(_ id: UUID) {
-        guard let url = try? file("voice-recovery.json"), let data = try? Data(contentsOf: url),
-              let job = try? JSONDecoder().decode(Recovery.self, from: data), job.recording == id else { return }
-        try? FileManager.default.removeItem(at: url)
+        guard Store.read(Recovery.self, .recovery)?.recording == id else { return }
+        try? Store.remove(.recovery)
     }
 
     static func endRecording(_ id: UUID) {
-        guard let url = try? file("voice-session.json"), let data = try? Data(contentsOf: url),
-              let state = try? JSONDecoder().decode(Recording.self, from: data), state.id == id else { return }
-        try? FileManager.default.removeItem(at: url)
+        guard Store.read(Recording.self, .recording)?.id == id else { return }
+        let removed = (try? Store.remove(.recording)) != nil
         notifyStateChanged()
+        if removed { Store.transition(.recordingEnded) }
     }
 }
 
@@ -215,41 +209,25 @@ extension VoiceHandoff {
 
     static let startRequestLifetime: TimeInterval = 6
 
-    private static func read<T: Decodable>(_ type: T.Type, _ name: String) -> T? {
-        guard let url = try? file(name), let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
-    }
-
-    private static func write<T: Encodable>(_ value: T, _ name: String) throws {
-        try JSONEncoder().encode(value).write(to: file(name), options: [.atomic, .completeFileProtection])
-    }
-
-    private static func withControlLock<T>(_ perform: () throws -> T) throws -> T {
-        let lock = try file("voice-control.lock")
-        let fd = open(lock.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        defer { close(fd) }
-        guard flock(fd, LOCK_EX) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        defer { flock(fd, LOCK_UN) }
-        return try perform()
-    }
-
     static func standby() -> Standby? {
-        guard let value = read(Standby.self, "voice-standby.json"), value.expires > Date(),
+        guard let value = Store.read(Standby.self, .standby), value.expires > Date(),
               (0..<5).contains(Date().timeIntervalSince(value.updated)) else { return nil }
         return value
     }
 
     static func publishStandby(_ value: Standby, notify: Bool = false) throws {
-        try write(value, "voice-standby.json")
-        if notify { notifyStateChanged() }
+        try Store.write(value, .standby)
+        if notify {
+            notifyStateChanged()
+            Store.transition(.standbyPublished)
+        }
     }
 
     static func finishStandby(_ session: Standby) {
-        let removed = (try? withControlLock { () -> Bool in
-            guard read(Standby.self, "voice-standby.json")?.id == session.id else { return false }
-            for name in ["voice-standby.json", "voice-standby-start.json", "voice-standby-end.json", "voice-standby-retry.json", "voice-standby-armed.json"] {
-                if let url = try? file(name) { try? FileManager.default.removeItem(at: url) }
+        let removed = (try? Store.withControlLock { () -> Bool in
+            guard Store.read(Standby.self, .standby)?.id == session.id else { return false }
+            for artifact in [Store.Artifact.standby, .start, .end, .retry, .armed] {
+                try? Store.remove(artifact)
             }
             return true
         }) ?? false
@@ -257,26 +235,27 @@ extension VoiceHandoff {
     }
 
     static func pendingStart(in session: Standby) -> UUID? {
-        guard let item = read(Start.self, "voice-standby-start.json"), item.session == session.id,
+        guard let item = Store.read(Start.self, .start), item.session == session.id,
               (0..<startRequestLifetime).contains(Date().timeIntervalSince(item.issued)) else { return nil }
         return item.recording
     }
 
     static func requestStart(in session: Standby) throws -> UUID {
-        try withControlLock {
+        try Store.withControlLock {
             guard standby()?.id == session.id else { throw CocoaError(.userCancelled) }
             if let id = pendingStart(in: session) { return id }
             let id = UUID()
-            try write(Start(session: session.id, recording: id, issued: Date()), "voice-standby-start.json")
+            try Store.write(Start(session: session.id, recording: id, issued: Date()), .start)
             notify_post(session.signal)
+            Store.transition(.standbyStartRequested)
             return id
         }
     }
 
     static func clearStart(_ id: UUID) {
-        try? withControlLock {
-            guard read(Start.self, "voice-standby-start.json")?.recording == id else { return }
-            try FileManager.default.removeItem(at: file("voice-standby-start.json"))
+        try? Store.withControlLock {
+            guard Store.read(Start.self, .start)?.recording == id else { return }
+            try Store.remove(.start)
         }
     }
 
@@ -288,50 +267,53 @@ extension VoiceHandoff {
     }
 
     static func requestRetry(in session: Standby, recording: UUID) throws {
-        try withControlLock {
+        try Store.withControlLock {
             guard standby()?.id == session.id, recovery()?.recording == recording else { throw CocoaError(.userCancelled) }
             if let existing = pendingRetry(in: session), existing.recording == recording { return }
-            if let failure = read(Failure.self, "voice-failure.json"), failure.id == recording {
-                try? FileManager.default.removeItem(at: file("voice-failure.json"))
+            if let failure = Store.read(Failure.self, .failure), failure.id == recording {
+                try? Store.remove(.failure)
             }
-            try write(Retry(id: UUID(), session: session.id, recording: recording, issued: Date()), "voice-standby-retry.json")
+            try Store.write(Retry(id: UUID(), session: session.id, recording: recording, issued: Date()), .retry)
             notify_post(session.signal)
+            Store.transition(.standbyRetryRequested)
         }
     }
 
     static func pendingRetry(in session: Standby) -> Retry? {
-        guard let item = read(Retry.self, "voice-standby-retry.json"), item.session == session.id,
+        guard let item = Store.read(Retry.self, .retry), item.session == session.id,
               (0..<startRequestLifetime).contains(Date().timeIntervalSince(item.issued)) else { return nil }
         return item
     }
 
     static func acknowledgeRetry(_ request: Retry) {
-        try? withControlLock {
-            if read(Retry.self, "voice-standby-retry.json")?.id == request.id {
-                try FileManager.default.removeItem(at: file("voice-standby-retry.json"))
+        try? Store.withControlLock {
+            if Store.read(Retry.self, .retry)?.id == request.id {
+                try Store.remove(.retry)
             }
         }
     }
 
     static func requestStandbyEnd(_ session: Standby) throws {
-        try withControlLock {
+        try Store.withControlLock {
             guard standby()?.id == session.id else { throw CocoaError(.userCancelled) }
-            try write(session.id, "voice-standby-end.json")
+            try Store.write(session.id, .end)
             notify_post(session.signal)
+            Store.transition(.standbyEndRequested)
         }
     }
 
     static func hasRequestedEnd(_ session: Standby) -> Bool {
-        read(UUID.self, "voice-standby-end.json") == session.id
+        Store.read(UUID.self, .end) == session.id
     }
 
     static func publishFailure(_ message: String, for id: UUID) {
-        try? write(Failure(id: id, message: message, expires: Date().addingTimeInterval(30)), "voice-failure.json")
+        let written = (try? Store.write(Failure(id: id, message: message, expires: Date().addingTimeInterval(30)), .failure)) != nil
         notifyStateChanged()
+        if written { Store.transition(.recordingFailurePublished, level: .warning) }
     }
 
     static func failure(for id: UUID) -> String? {
-        guard let item = read(Failure.self, "voice-failure.json"), item.id == id, item.expires > Date() else { return nil }
+        guard let item = Store.read(Failure.self, .failure), item.id == id, item.expires > Date() else { return nil }
         return item.message
     }
 }
@@ -346,21 +328,21 @@ extension VoiceHandoff {
     // Filled only by a microphone tap in the keyboard. It never wakes the app by itself.
     static func rememberForegroundStart() throws -> UUID {
         let request = ForegroundStart(id: UUID(), issued: Date())
-        try withControlLock { try write(request, "voice-foreground-start.json") }
+        try Store.withControlLock { try Store.write(request, .foregroundStart) }
         return request.id
     }
 
     static func cancelForegroundStart(_ id: UUID) {
-        try? withControlLock {
-            guard read(ForegroundStart.self, "voice-foreground-start.json")?.id == id else { return }
-            try FileManager.default.removeItem(at: file("voice-foreground-start.json"))
+        try? Store.withControlLock {
+            guard Store.read(ForegroundStart.self, .foregroundStart)?.id == id else { return }
+            try Store.remove(.foregroundStart)
         }
     }
 
     @MainActor static func takeForegroundStart() -> UUID? {
-        try? withControlLock {
-            guard let request = read(ForegroundStart.self, "voice-foreground-start.json") else { return nil }
-            try FileManager.default.removeItem(at: file("voice-foreground-start.json"))
+        try? Store.withControlLock {
+            guard let request = Store.read(ForegroundStart.self, .foregroundStart) else { return nil }
+            try Store.remove(.foregroundStart)
             return (0..<15).contains(Date().timeIntervalSince(request.issued)) ? request.id : nil
         }
     }
@@ -381,20 +363,20 @@ extension VoiceHandoff {
 
     static func rememberStandbyLaunch(id: UUID) throws {
         let request = StandbyLaunch(id: id, issued: Date())
-        try withControlLock { try write(request, "voice-standby-launch.json") }
+        try Store.withControlLock { try Store.write(request, .standbyLaunch) }
     }
 
     static func cancelStandbyLaunch(_ id: UUID) {
-        try? withControlLock {
-            guard read(StandbyLaunch.self, "voice-standby-launch.json")?.id == id else { return }
-            try FileManager.default.removeItem(at: file("voice-standby-launch.json"))
+        try? Store.withControlLock {
+            guard Store.read(StandbyLaunch.self, .standbyLaunch)?.id == id else { return }
+            try Store.remove(.standbyLaunch)
         }
     }
 
     @MainActor static func takeStandbyLaunch() -> UUID? {
-        try? withControlLock {
-            guard let request = read(StandbyLaunch.self, "voice-standby-launch.json") else { return nil }
-            try FileManager.default.removeItem(at: file("voice-standby-launch.json"))
+        try? Store.withControlLock {
+            guard let request = Store.read(StandbyLaunch.self, .standbyLaunch) else { return nil }
+            try Store.remove(.standbyLaunch)
             return (0..<30).contains(Date().timeIntervalSince(request.issued)) ? request.id : nil
         }
     }
@@ -402,31 +384,241 @@ extension VoiceHandoff {
     static func publishArmedStart(launchID: UUID, sessionID: UUID, lifetime: TimeInterval = 60) throws {
         let now = Date()
         let item = ArmedStart(launchID: launchID, sessionID: sessionID, readyAt: now, expires: now.addingTimeInterval(lifetime))
-        try withControlLock { try write(item, "voice-standby-armed.json") }
+        try Store.withControlLock { try Store.write(item, .armed) }
         notifyStateChanged()
+        Store.transition(.standbyStartArmed)
     }
 
     static func pendingArmedStart(for session: Standby) -> ArmedStart? {
-        guard let item = read(ArmedStart.self, "voice-standby-armed.json"),
+        guard let item = Store.read(ArmedStart.self, .armed),
               item.sessionID == session.id, item.expires > Date() else { return nil }
         return item
     }
 
     static func consumeArmedStart(_ launchID: UUID, in session: Standby) -> ArmedStart? {
-        try? withControlLock {
-            guard let item = read(ArmedStart.self, "voice-standby-armed.json"),
+        try? Store.withControlLock {
+            guard let item = Store.read(ArmedStart.self, .armed),
                   item.launchID == launchID, item.sessionID == session.id, item.expires > Date() else { return nil }
-            try FileManager.default.removeItem(at: file("voice-standby-armed.json"))
+            try Store.remove(.armed)
+            Store.transition(.armedStartConsumed)
             return item
         }
     }
 
     static func clearArmedStart(sessionID: UUID? = nil) {
-        try? withControlLock {
+        try? Store.withControlLock {
             if let sessionID {
-                guard read(ArmedStart.self, "voice-standby-armed.json")?.sessionID == sessionID else { return }
+                guard Store.read(ArmedStart.self, .armed)?.sessionID == sessionID else { return }
             }
-            try FileManager.default.removeItem(at: file("voice-standby-armed.json"))
+            try Store.remove(.armed)
+        }
+    }
+}
+
+extension VoiceHandoff {
+    private enum Store {
+        enum Artifact: String {
+            case ticket = "keyboard-ticket"
+            case transcript = "pending-transcript.json"
+            case results = "voice-results"
+            case recording = "voice-session.json"
+            case recovery = "voice-recovery.json"
+            case lock = "voice-control.lock"
+            case standby = "voice-standby.json"
+            case start = "voice-standby-start.json"
+            case end = "voice-standby-end.json"
+            case retry = "voice-standby-retry.json"
+            case armed = "voice-standby-armed.json"
+            case failure = "voice-failure.json"
+            case foregroundStart = "voice-foreground-start.json"
+            case standbyLaunch = "voice-standby-launch.json"
+        }
+
+        enum Operation: String {
+            case locate, read, decode, encode, write, createDirectory, enumerate, metadata, remove, openLock, acquireLock
+        }
+
+        enum Reason: String {
+            case containerUnavailable, invalidData, permissionDenied, outOfSpace, ioFailure
+        }
+
+        enum Event: String {
+            case keyboardLinkAccepted = "keyboard link accepted"
+            case transcriptPublished = "transcript published"
+            case recoveryPublished = "recovery published"
+            case recordingEnded = "recording ended"
+            case standbyPublished = "standby published"
+            case standbyStartRequested = "standby start requested"
+            case standbyRetryRequested = "standby retry requested"
+            case standbyEndRequested = "standby end requested"
+            case recordingFailurePublished = "recording failure published"
+            case standbyStartArmed = "standby start armed"
+            case armedStartConsumed = "armed start consumed"
+        }
+
+        private struct FailureKey: Hashable {
+            let artifact: Artifact
+            let operation: Operation
+            let reason: Reason
+        }
+
+        private final class FailureThrottle: @unchecked Sendable {
+            private let lock = NSLock()
+            private var lastReported: [FailureKey: TimeInterval] = [:]
+            private var reportedMissingContainer = false
+
+            func shouldReport(_ key: FailureKey) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                if key.reason == .containerUnavailable {
+                    guard !reportedMissingContainer else { return false }
+                    reportedMissingContainer = true
+                    return true
+                }
+                let now = ProcessInfo.processInfo.systemUptime
+                if let previous = lastReported[key], now - previous < 30 { return false }
+                lastReported[key] = now
+                return true
+            }
+        }
+
+        private static let failureThrottle = FailureThrottle()
+        private static let systemLog = Logger(subsystem: "dev.d0zingcat.yah", category: "VoiceHandoff")
+
+        static func report(_ artifact: Artifact, _ operation: Operation, _ reason: Reason) {
+            let key = FailureKey(artifact: artifact, operation: operation, reason: reason)
+            guard failureThrottle.shouldReport(key) else { return }
+            let message = "\(operation.rawValue) \(artifact.rawValue): \(reason.rawValue)"
+            if reason == .containerUnavailable {
+                systemLog.info("\(message, privacy: .public)")
+            } else {
+                VoiceDebugLog.warning("Handoff", message)
+            }
+        }
+
+        static func transition(_ event: Event, level: VoiceDebugLog.Level = .info) {
+            VoiceDebugLog.record(level, "Handoff", event.rawValue)
+        }
+
+        private static func url(for artifact: Artifact, resultID: UUID? = nil) throws -> URL {
+            guard let directory = voiceContainer() else {
+                report(artifact, .locate, .containerUnavailable)
+                throw CocoaError(.fileReadNoPermission)
+            }
+            let location = directory.appendingPathComponent(artifact.rawValue)
+            if let resultID { return location.appendingPathComponent(resultID.uuidString) }
+            return location
+        }
+
+        private static func perform<T>(_ operation: Operation, on artifact: Artifact, _ work: () throws -> T) throws -> T {
+            do { return try work() }
+            catch {
+                let code = (error as? CocoaError)?.code
+                let permitsMissing = operation == .read || operation == .remove || operation == .enumerate || operation == .metadata
+                // A poll or cleanup can race the other process removing a file.
+                if permitsMissing, code == .fileNoSuchFile || code == .fileReadNoSuchFile { throw error }
+                let reason: Reason
+                switch code {
+                case .fileReadNoPermission, .fileWriteNoPermission:
+                    reason = .permissionDenied
+                case .fileWriteOutOfSpace:
+                    reason = .outOfSpace
+                default:
+                    reason = .ioFailure
+                }
+                report(artifact, operation, reason)
+                throw error
+            }
+        }
+
+        static func readData(_ artifact: Artifact, resultID: UUID? = nil) -> Data? {
+            guard let location = try? url(for: artifact, resultID: resultID) else { return nil }
+            return try? perform(.read, on: artifact) { try Data(contentsOf: location) }
+        }
+
+        static func read<T: Decodable>(_ type: T.Type, _ artifact: Artifact, resultID: UUID? = nil) -> T? {
+            guard let data = readData(artifact, resultID: resultID) else { return nil }
+            do { return try JSONDecoder().decode(type, from: data) }
+            catch {
+                report(artifact, .decode, .invalidData)
+                return nil
+            }
+        }
+
+        static func encode<T: Encodable>(_ value: T, for artifact: Artifact) throws -> Data {
+            do { return try JSONEncoder().encode(value) }
+            catch {
+                report(artifact, .encode, .invalidData)
+                throw error
+            }
+        }
+
+        private static func writeData(_ data: Data, at location: URL, for artifact: Artifact) throws {
+            try perform(.write, on: artifact) {
+                #if VOICE_HANDOFF_VALIDATION
+                try data.write(to: location, options: .atomic)
+                #else
+                try data.write(to: location, options: [.atomic, .completeFileProtection])
+                #endif
+            }
+        }
+
+        static func writeData(_ data: Data, to artifact: Artifact) throws {
+            try writeData(data, at: url(for: artifact), for: artifact)
+        }
+
+        static func write<T: Encodable>(_ value: T, _ artifact: Artifact) throws {
+            try writeData(encode(value, for: artifact), to: artifact)
+        }
+
+        static func remove(_ artifact: Artifact) throws {
+            let location = try url(for: artifact)
+            try perform(.remove, on: artifact) { try FileManager.default.removeItem(at: location) }
+        }
+
+        static func writeResult(_ data: Data, for recording: UUID) throws {
+            let folder = try url(for: .results)
+            try perform(.createDirectory, on: .results) {
+                #if VOICE_HANDOFF_VALIDATION
+                let attributes: [FileAttributeKey: Any]? = nil
+                #else
+                let attributes: [FileAttributeKey: Any]? = [.protectionKey: FileProtectionType.complete]
+                #endif
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: attributes)
+            }
+            try writeData(data, at: folder.appendingPathComponent(recording.uuidString), for: .results)
+        }
+
+        static func pruneResults() {
+            let key = URLResourceKey.contentModificationDateKey
+            guard let folder = try? url(for: .results),
+                  let urls = try? perform(.enumerate, on: .results, {
+                      try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [key])
+                  }) else { return }
+            let cutoff = Date().addingTimeInterval(-300)
+            for url in urls {
+                if let date = try? perform(.metadata, on: .results, {
+                    try url.resourceValues(forKeys: [key]).contentModificationDate
+                }), date <= cutoff {
+                    try? perform(.remove, on: .results) { try FileManager.default.removeItem(at: url) }
+                }
+            }
+        }
+
+        static func withControlLock<T>(_ perform: () throws -> T) throws -> T {
+            let lock = try url(for: .lock)
+            let fd = open(lock.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+            guard fd >= 0 else {
+                report(.lock, .openLock, .ioFailure)
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            defer { close(fd) }
+            guard flock(fd, LOCK_EX) == 0 else {
+                report(.lock, .acquireLock, .ioFailure)
+                throw CocoaError(.fileWriteUnknown)
+            }
+            defer { flock(fd, LOCK_UN) }
+            return try perform()
         }
     }
 }
@@ -463,7 +655,6 @@ enum VoiceDebugLog {
         }
     }
 
-    private static let suiteName = "group.local.yah.voice"
     private static let levelKey = "voiceDebugLogLevel"
     private static let maxBytes = 65_536
     private static let lock = NSLock()
@@ -475,7 +666,7 @@ enum VoiceDebugLog {
 
     static var minimumLevel: Level {
         get {
-            guard let defaults = UserDefaults(suiteName: suiteName),
+            guard let defaults = UserDefaults(suiteName: voiceAppGroup),
                   defaults.object(forKey: levelKey) != nil,
                   let level = Level(rawValue: defaults.integer(forKey: levelKey)) else {
                 return .warning
@@ -483,13 +674,22 @@ enum VoiceDebugLog {
             return level
         }
         set {
-            UserDefaults(suiteName: suiteName)?.set(newValue.rawValue, forKey: levelKey)
+            UserDefaults(suiteName: voiceAppGroup)?.set(newValue.rawValue, forKey: levelKey)
         }
     }
 
-    private static var logURL: URL? {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)?
-            .appendingPathComponent("voice-debug.log")
+    // Keep the lock file separate from the log because atomic writes replace the log inode.
+    private static func withLogLock<T>(_ mode: Int32, _ work: (URL) -> T) -> T? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let directory = voiceContainer() else { return nil }
+        let lockURL = directory.appendingPathComponent("voice-debug.lock")
+        let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        guard flock(fd, mode) == 0 else { return nil }
+        defer { flock(fd, LOCK_UN) }
+        return work(directory.appendingPathComponent("voice-debug.log"))
     }
 
     static func debug(_ source: String, _ message: String) { record(.debug, source, message) }
@@ -499,41 +699,34 @@ enum VoiceDebugLog {
 
     static func record(_ level: Level, _ source: String, _ message: String) {
         guard level >= minimumLevel else { return }
-        lock.lock()
-        defer { lock.unlock() }
-        guard let url = logURL else { return }
-        let line = "\(formatter.string(from: Date())) [\(level.tag)] [\(source)] \(message)\n"
-        guard let data = line.data(using: .utf8) else { return }
-        if let existing = try? Data(contentsOf: url) {
-            var combined = existing
+        withLogLock(LOCK_EX) { url in
+            let line = "\(formatter.string(from: Date())) [\(level.tag)] [\(source)] \(message)\n"
+            let data = Data(line.utf8)
+            guard data.count <= maxBytes else { return }
+            var combined = (try? Data(contentsOf: url)) ?? Data()
             combined.append(data)
             if combined.count > maxBytes {
                 let tail = combined.suffix(maxBytes)
-                if let newline = tail.firstIndex(of: 0x0A) {
+                if let newline = tail.dropLast().firstIndex(of: 0x0A) {
                     combined = Data(tail[tail.index(after: newline)...])
                 } else {
-                    combined = Data(tail)
+                    combined = data
                 }
             }
             try? combined.write(to: url, options: .atomic)
-        } else {
-            try? data.write(to: url, options: .atomic)
         }
     }
 
     static func read() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let url = logURL, let data = try? Data(contentsOf: url),
-              let text = String(data: data, encoding: .utf8) else { return "" }
-        return text
+        withLogLock(LOCK_SH) { url in
+            guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return "" }
+            return text
+        } ?? ""
     }
 
     static func clear() {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let url = logURL else { return }
-        try? FileManager.default.removeItem(at: url)
+        withLogLock(LOCK_EX) { url in
+            try? FileManager.default.removeItem(at: url)
+        }
     }
 }
-
