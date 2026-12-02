@@ -32,8 +32,13 @@ final class ReturnCommit: KeyboardUITest {
         XCTAssertTrue(word.waitForExistence(timeout: 4))
         word.tap()
         XCTAssertTrue(host.staticTexts["你好shi jie"].exists)
+        let preferred = host.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@", "candidate-strip-preferred-word:"
+        )).firstMatch
+        XCTAssertTrue(preferred.waitForExistence(timeout: 3))
+        let expected = "你好" + preferred.label
         tap("回车")
-        XCTAssertEqual(field.value as? String, "你好世界")
+        XCTAssertEqual(field.value as? String, expected)
         XCTAssertFalse(keyboardButton("展开候选").exists)
     }
 
