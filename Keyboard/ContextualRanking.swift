@@ -128,11 +128,25 @@ final class ContextualRanking {
         func similarities(_ vector: [Double]) -> [Double] {
             words.map { word in zip(word, vector).reduce(0) { $0 + $1.0 * $1.1 } }
         }
+        func recencyWeightedScore(_ similarities: [Double]) -> Double? {
+            guard similarities.count == words.count else { return nil }
+            var total = 0.0
+            var weightTotal = 0.0
+            for (index, similarity) in similarities.enumerated() {
+                let distance = Double(similarities.count - index)
+                let weight = 1 / (distance * distance)
+                total += similarity * weight
+                weightTotal += weight
+            }
+            return weightTotal > 0 ? total / weightTotal : nil
+        }
         let baseline = similarities(defaultVector)
         let scores = choices.dropFirst().map { choice in
             model.vector(for: choice).map(similarities) ?? []
         }
-        let maxima = [baseline.max() ?? -1] + scores.map { $0.max() ?? -1 }
+        // A recent word is a stronger cue than an older one in the same short context.
+        let maxima = [recencyWeightedScore(baseline) ?? -1] +
+            scores.map { recencyWeightedScore($0) ?? -1 }
         guard let strongest = maxima.max(), let index = maxima.firstIndex(of: strongest), index > 0,
               (votes[index] ?? 0) >= 2 else { return nil }
         let comparisons = zip(scores[index - 1], baseline).map { (score: $0, margin: $0 - $1) }
