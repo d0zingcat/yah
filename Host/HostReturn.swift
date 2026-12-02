@@ -46,6 +46,20 @@ final class HostReturn {
         return value
     }
 
+    func canAttemptReturn(hint: String?) -> Bool {
+        resolveTargetURL(hint: hint) != nil
+    }
+
+    private func resolveTargetURL(hint: String?) -> URL? {
+        let bundleID: String?
+        if let hint, HostAppObserver.isAcceptable(hint) {
+            bundleID = hint
+        } else {
+            bundleID = HostAppObserver.shared.recentHost()
+        }
+        return bundleID.flatMap(KnownAppSchemes.url(for:))
+    }
+
     func returnToHost(hint: String?) async -> Outcome {
         let defaults = UserDefaults.standard
         let enabled = defaults.object(forKey: Self.settingsKey) == nil || defaults.bool(forKey: Self.settingsKey)
@@ -53,13 +67,7 @@ final class HostReturn {
         attemptInFlight = true
         defer { attemptInFlight = false }
 
-        let bundleID: String?
-        if let hint, HostAppObserver.isAcceptable(hint) {
-            bundleID = hint
-        } else {
-            bundleID = await HostAppObserver.shared.waitForHost(timeout: 2)
-        }
-        guard let bundleID, let url = KnownAppSchemes.url(for: bundleID) else { return .noTarget }
+        guard let url = resolveTargetURL(hint: hint) else { return .noTarget }
         guard !Task.isCancelled else { return .skipped }
         guard UIApplication.shared.applicationState != .background else { return .skipped }
 

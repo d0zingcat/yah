@@ -58,3 +58,13 @@
 - **实现位置**：`Shared/VoiceHandoff.swift`（`VoiceDebugLog`）、`Host/YahApp.swift`（`VoiceDebugLogView`）、`Host/VoiceRecorder.swift`、`Keyboard/Keyboard.swift`。
 - **分级采集**：支持 `Debug` / `Info` / `Warning` / `Error` 四级，**默认 `Warning`**；级别配置保存在 App Group（`group.local.yah.voice`），主 App 与键盘共享同一级别与滚动日志文件（`voice-debug.log`，上限 64 KB）。
 - **端内入口**：YaH 设置页 → **诊断 → 语音调试日志**，支持实时切换采集级别、刷新、清空与一键复制。
+
+## 5. 自动跳回原 App 调研结论（Build 53–54）
+
+- **实测结果（iOS 26.4+/27 真机）**：从第三方键盘扩展通过 `openURL` 拉起宿主 App 时，三条获取来源 App 标识的路径均返回 `nil`：
+  1. 键盘侧 `parent._hostBundleID` → `nil`
+  2. 宿主侧 `_UIRemoteKeyboards.currentState.sourceBundleIdentifier` → `nil`
+  3. 宿主侧公开 API `UIOpenURLContext.options.sourceApplication` → `nil`（Build 53 实测日志：`openURLContexts sourceApp=nil acceptable=false`）
+- **决策（Build 54）**：
+  - 不使用高拒审风险且在 iOS 17+ 趋于失效的私有 API（如 `UISystemNavigationAction`）。
+  - 移除 `HostReturn` 中无意义的 2 秒阻塞等待（`waitForHost(timeout: 2)`）：仅在同步命中已知来源与 `KnownAppSchemes` 时尝试自动跳回；否则在待命就绪瞬间 **0 延迟**展示返回引导（左上角系统「返回」面包屑 + 底部小白条右滑切回），切回后整个待命窗口内不再跳转。
