@@ -90,14 +90,11 @@ final class HostReturn {
             return .noTarget
         }
         let opened = await open(url)
-        guard !Task.isCancelled else { return .skipped }
-        guard UIApplication.shared.applicationState != .background else { return .skipped }
         if opened {
             VoiceDebugLog.info("Host", "return via=urlScheme bundle=\(bundleID)")
             return .opened
         }
-        VoiceDebugLog.warning("Host", "return urlScheme failed bundle=\(bundleID)")
-        VoiceDebugLog.warning("Host", "return failed bundle=\(bundleID) schemeKnown=\(KnownAppSchemes.url(for: bundleID) != nil)")
+        VoiceDebugLog.warning("Host", "return failed bundle=\(bundleID) via=urlScheme")
         return .failed
     }
 
