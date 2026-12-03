@@ -40,6 +40,6 @@ PY
 
 rime="$packages/artifacts/librime-xcframework/RimeStatic/librime-static.xcframework/macos-arm64_x86_64/librime.a"
 xcrun swiftc -I "$packages/checkouts/librime-xcframework/Sources/RimeHeaders/include" \
-    "$work/RimeSession.swift" "$repo/Shared/Composition.swift" "$work/main.swift" \
+    "$work/RimeSession.swift" "$repo/Shared/Composition.swift" "$repo/Shared/Localization.swift" "$work/main.swift" \
     "$rime" -lc++ -o "$work/Check.app/Contents/MacOS/Check"
 "$work/Check.app/Contents/MacOS/Check"

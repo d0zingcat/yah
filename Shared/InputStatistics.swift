@@ -31,7 +31,7 @@ struct InputStatisticsHeatmap {
     /// GitHub-style trailing-edge rule: drops labels with `column > weeks - 3`
     /// (fewer than 3 columns remain to the right, including itself) so a
     /// ~2-column-wide left-anchored label cannot overflow past the card edge.
-    let monthLabels: [(column: Int, text: String)]
+    let monthLabels: [(column: Int, month: Int)]
     let activeDays: Int
     let windowTotal: Int
     let longestStreak: Int
@@ -136,14 +136,14 @@ struct InputStatisticsHeatmap {
         }
 
         // One label per month at the first column whose Monday-week holds the 1st.
-        var candidates: [(column: Int, text: String)] = []
+        var candidates: [(column: Int, month: Int)] = []
         for column in 0..<weeks {
             let monday = monday(ofColumn: column)
             for row in 0..<7 {
                 let date = calendar.date(byAdding: .day, value: row, to: monday) ?? monday
                 let parts = calendar.dateComponents([.day, .month], from: date)
                 if parts.day == 1, let month = parts.month {
-                    candidates.append((column, "\(month)月"))
+                    candidates.append((column, month))
                     break
                 }
             }
@@ -151,7 +151,7 @@ struct InputStatisticsHeatmap {
         // Trailing-edge rule first: a ~2-column-wide left-anchored label needs
         // 3 columns of room (itself + 2 to the right) to stay inside the card.
         candidates.removeAll { $0.column > weeks - 3 }
-        var kept: [(column: Int, text: String)] = []
+        var kept: [(column: Int, month: Int)] = []
         for candidate in candidates {
             if let last = kept.last, candidate.column - last.column < 3 { continue }
             kept.append(candidate)
@@ -222,7 +222,7 @@ enum InputStatisticsError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .database(let message): return message
-        case .localStorageUnavailable: return "无法保存本机输入统计。"
+        case .localStorageUnavailable: return L10n.text("无法保存本机输入统计。", "Could not save input statistics on this device.")
         }
     }
 }
@@ -351,7 +351,7 @@ final class StatisticsDatabase {
             nil
         )
         guard result == SQLITE_OK, let database else {
-            let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite 无法打开数据库"
+            let message = database.map { String(cString: sqlite3_errmsg($0)) } ?? L10n.text("SQLite 无法打开数据库", "SQLite could not open the database")
             if let database { sqlite3_close(database) }
             throw InputStatisticsError.database(message)
         }
@@ -595,6 +595,6 @@ final class StatisticsDatabase {
     }
 
     private func databaseError() -> InputStatisticsError {
-        .database(handle.map { String(cString: sqlite3_errmsg($0)) } ?? "SQLite 操作失败")
+        .database(handle.map { String(cString: sqlite3_errmsg($0)) } ?? L10n.text("SQLite 操作失败", "SQLite operation failed"))
     }
 }

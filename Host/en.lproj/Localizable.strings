@@ -1,0 +1,6 @@
+"停止录音" = "Stop recording";
+"录音" = "Recording";
+"结束待机" = "End standby";
+"待机" = "Standby";
+"开始语音输入" = "Start voice input";
+"打开 YaH 并开始录音，结束后转写为文字。" = "Open YaH and start recording. When you stop, YaH transcribes the recording.";

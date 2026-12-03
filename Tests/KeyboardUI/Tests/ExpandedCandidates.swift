@@ -12,7 +12,7 @@ final class ExpandedCandidates: KeyboardUITest {
 
         type("n")
         XCTAssertFalse(microphone.exists)
-        let expand = host.buttons["展开候选"]
+        let expand = keyboardButton("展开候选")
         XCTAssertTrue(expand.isHittable)
         XCTAssertGreaterThan(expand.frame.minX, microphoneFrame.minX)
         tap("退格")
@@ -24,7 +24,7 @@ final class ExpandedCandidates: KeyboardUITest {
         XCTAssertTrue(preferred.waitForExistence(timeout: 3), host.debugDescription)
         XCTAssertEqual(preferred.identifier, "candidate-strip-preferred-word:你好")
         XCTAssertEqual(preferred.label, "你好")
-        XCTAssertEqual(preferred.value as? String, "首选")
+        XCTAssertTrue(["首选", "Preferred"].contains(preferred.value as? String ?? ""))
         XCTAssertTrue(preferred.isHittable)
         XCTAssertEqual(expand.frame.midY, preferred.frame.midY, accuracy: 2)
         preferred.tap()
@@ -34,16 +34,16 @@ final class ExpandedCandidates: KeyboardUITest {
 
     func testFilterCollapseAndCommitTwoCharacters() {
         type("nihao")
-        host.buttons["展开候选"].tap()
-        host.buttons["2 字"].tap()
+        keyboardButton("展开候选").tap()
+        keyboardButton("2 字").tap()
         let target = entries.matching(NSPredicate(format: "label == %@", "你好")).firstMatch
         XCTAssertTrue(target.waitForExistence(timeout: 5), host.debugDescription)
         let visible = entries.allElementsBoundByIndex.filter(\.isHittable)
         XCTAssertFalse(visible.isEmpty)
         XCTAssertTrue(visible.allSatisfy { $0.label.count == 2 })
-        host.buttons["收起候选"].tap()
+        keyboardButton("收起候选").tap()
         XCTAssertTrue(host.buttons["n"].isHittable)
-        host.buttons["展开候选"].tap()
+        keyboardButton("展开候选").tap()
         entries.matching(NSPredicate(format: "label == %@", "你好")).firstMatch.tap()
         XCTAssertEqual(field.value as? String, "你好")
         XCTAssertTrue(host.buttons["n"].isHittable)
@@ -51,8 +51,8 @@ final class ExpandedCandidates: KeyboardUITest {
 
     func testSelectBeyondFirstRimePage() {
         type("shi")
-        host.buttons["展开候选"].tap()
-        host.buttons["1 字"].tap()
+        keyboardButton("展开候选").tap()
+        keyboardButton("1 字").tap()
         XCTAssertTrue(entries.element(boundBy: 7).waitForExistence(timeout: 5))
         let word = entries.element(boundBy: 7)
         let expected = word.label
@@ -106,11 +106,11 @@ final class ExpandedCandidates: KeyboardUITest {
     func testSwipeCandidateStripAndSelectLaterWord() {
         let initialText = field.value as? String
         type("shi")
-        let expand = host.buttons["展开候选"]
+        let expand = keyboardButton("展开候选")
         expand.tap()
         XCTAssertTrue(entries.firstMatch.waitForExistence(timeout: 5))
         let firstWord = entries.firstMatch.label
-        host.buttons["收起候选"].tap()
+        keyboardButton("收起候选").tap()
 
         let expandFrame = expand.frame
         let laterWords = host.buttons.matching(identifier: "candidate-strip-later-word")
@@ -122,8 +122,8 @@ final class ExpandedCandidates: KeyboardUITest {
         let right = expand.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
             .withOffset(CGVector(dx: -16, dy: 0))
 
-        XCTAssertFalse(host.buttons["上一页候选"].exists)
-        XCTAssertFalse(host.buttons["下一页候选"].exists)
+        XCTAssertFalse(host.buttons.matching(NSPredicate(format: "label IN %@",
+            ["上一页候选", "下一页候选", "Previous Candidates", "Next Candidates"])).firstMatch.exists)
         right.press(forDuration: 0.05, thenDragTo: left, withVelocity: .fast, thenHoldForDuration: 0)
         XCTAssertFalse(first.isHittable)
         XCTAssertEqual(expand.frame, expandFrame)
