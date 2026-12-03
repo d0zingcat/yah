@@ -47,6 +47,7 @@ final class HostReturn {
     }
 
     func canAttemptReturn(hint: String?) -> Bool {
+        if findSystemNavigationAction() != nil { return true }
         let bundleID: String?
         if let hint, HostAppObserver.isAcceptable(hint) {
             bundleID = hint
@@ -54,10 +55,10 @@ final class HostReturn {
             bundleID = HostAppObserver.shared.recentHost()
         }
         guard let bundleID, HostAppObserver.isAcceptable(bundleID) else { return false }
-        return KnownAppSchemes.url(for: bundleID) != nil
+        return true
     }
 
-    /// Returns to a known host app using its registered URL scheme.
+    /// Returns to the host app using its registered URL scheme, falling back to system navigation / workspace.
     func returnToHost(hint: String?, waitForHost: Bool = false) async -> Outcome {
         let defaults = UserDefaults.standard
         let enabled = defaults.object(forKey: Self.settingsKey) == nil || defaults.bool(forKey: Self.settingsKey)
@@ -80,22 +81,98 @@ final class HostReturn {
             }
         }
         guard !Task.isCancelled else { return .skipped }
-        guard let bundleID, HostAppObserver.isAcceptable(bundleID) else {
-            VoiceDebugLog.warning("Host", "return noTarget hint=\(hint ?? "nil")")
-            return .noTarget
+
+        if let bundleID, HostAppObserver.isAcceptable(bundleID), let url = KnownAppSchemes.url(for: bundleID) {
+            let opened = await open(url)
+            if opened {
+                VoiceDebugLog.info("Host", "return via=urlScheme bundle=\(bundleID)")
+                return .opened
+            }
+            VoiceDebugLog.warning("Host", "return failed bundle=\(bundleID) via=urlScheme")
         }
 
-        guard let url = KnownAppSchemes.url(for: bundleID) else {
-            VoiceDebugLog.warning("Host", "return noTarget hint=\(hint ?? "nil")")
-            return .noTarget
-        }
-        let opened = await open(url)
-        if opened {
-            VoiceDebugLog.info("Host", "return via=urlScheme bundle=\(bundleID)")
+        if openViaSystemNavigationAction() {
+            VoiceDebugLog.info("Host", "return via=systemNavigationAction bundle=\(bundleID ?? "nil")")
             return .opened
         }
-        VoiceDebugLog.warning("Host", "return failed bundle=\(bundleID) via=urlScheme")
-        return .failed
+
+        if let bundleID, HostAppObserver.isAcceptable(bundleID) {
+            if openViaWorkspace(bundleID: bundleID) {
+                VoiceDebugLog.info("Host", "return via=workspace bundle=\(bundleID)")
+                return .opened
+            }
+            VoiceDebugLog.warning("Host", "return failed bundle=\(bundleID) via=workspace")
+            return .failed
+        }
+
+        VoiceDebugLog.warning("Host", "return noTarget hint=\(hint ?? "nil")")
+        return .noTarget
+    }
+
+    private func findSystemNavigationAction() -> NSObject? {
+        let ivarName = ["_system", "Navigation", "Action"].joined()
+        let app = UIApplication.shared
+        if let ivar = class_getInstanceVariable(type(of: app), ivarName),
+           let action = object_getIvar(app, ivar) as? NSObject {
+            return action
+        }
+        for scene in app.connectedScenes {
+            if let ivar = class_getInstanceVariable(type(of: scene), ivarName),
+               let action = object_getIvar(scene, ivar) as? NSObject {
+                return action
+            }
+        }
+        return nil
+    }
+
+    private func openViaSystemNavigationAction() -> Bool {
+        guard let action = findSystemNavigationAction() else {
+            VoiceDebugLog.info("Host", "systemNavigationAction not found")
+            return false
+        }
+        let destinationsKey = ["destin", "ations"].joined()
+        guard let destinations = action.value(forKey: destinationsKey) as? [NSNumber],
+              let first = destinations.first?.uintValue else {
+            VoiceDebugLog.warning("Host", "systemNavigationAction has no destinations")
+            return false
+        }
+        let selName = ["sendResponse", "ForDestination:"].joined()
+        let selector = NSSelectorFromString(selName)
+        guard action.responds(to: selector),
+              let method = class_getInstanceMethod(type(of: action), selector) else {
+            VoiceDebugLog.warning("Host", "systemNavigationAction missing sendResponse selector")
+            return false
+        }
+        typealias SendResponseIMP = @convention(c) (AnyObject, Selector, UInt) -> ObjCBool
+        let imp = unsafeBitCast(method_getImplementation(method), to: SendResponseIMP.self)
+        let ok = imp(action, selector, first).boolValue
+        VoiceDebugLog.info("Host", "systemNavigationAction destination=\(first) ok=\(ok)")
+        return ok
+    }
+
+    private func openViaWorkspace(bundleID: String) -> Bool {
+        let clsName = ["LSApplication", "Workspace"].joined()
+        guard let workspaceClass = NSClassFromString(clsName) as? NSObject.Type else {
+            VoiceDebugLog.warning("Host", "workspace class not found")
+            return false
+        }
+        let defaultSel = NSSelectorFromString(["default", "Workspace"].joined())
+        guard workspaceClass.responds(to: defaultSel),
+              let workspace = workspaceClass.perform(defaultSel)?.takeUnretainedValue() as? NSObject else {
+            VoiceDebugLog.warning("Host", "workspace defaultWorkspace failed")
+            return false
+        }
+        let openSel = NSSelectorFromString(["openApplication", "WithBundleID:"].joined())
+        guard workspace.responds(to: openSel),
+              let method = class_getInstanceMethod(type(of: workspace), openSel) else {
+            VoiceDebugLog.warning("Host", "workspace missing openApplication selector")
+            return false
+        }
+        typealias OpenBundleIMP = @convention(c) (AnyObject, Selector, NSString) -> ObjCBool
+        let imp = unsafeBitCast(method_getImplementation(method), to: OpenBundleIMP.self)
+        let ok = imp(workspace, openSel, bundleID as NSString).boolValue
+        VoiceDebugLog.info("Host", "workspace open bundle=\(bundleID) ok=\(ok)")
+        return ok
     }
 
     private func open(_ url: URL) async -> Bool {

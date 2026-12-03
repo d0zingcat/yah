@@ -748,7 +748,7 @@ private struct VoiceSetupView: View {
                 }
 
                 Section(L10n.text("诊断", "Diagnostics")) {
-                    NavigationLink(L10n.text("语音调试日志", "Dictation debug log"), value: VoiceDestination.debugLog)
+                    NavigationLink(L10n.text("Debug 日志", "Debug log"), value: VoiceDestination.debugLog)
                 }
 
             }
@@ -1731,7 +1731,7 @@ private struct VoiceDebugLogView: View {
                     .padding(12)
             }
         }
-        .navigationTitle(L10n.text("语音调试日志", "Dictation debug log"))
+        .navigationTitle(L10n.text("Debug 日志", "Debug log"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
