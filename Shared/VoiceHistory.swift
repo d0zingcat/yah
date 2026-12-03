@@ -6,6 +6,38 @@ struct VoiceHistoryEntry: Codable, Identifiable, Equatable {
     let created: Date
 }
 
+struct VoiceHistoryDayGroup: Identifiable, Equatable {
+    let day: Date
+    let entries: [VoiceHistoryEntry]
+
+    var id: Date { day }
+}
+
+enum VoiceHistorySearch {
+    static func normalizedQuery(_ query: String) -> String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func filter(_ entries: [VoiceHistoryEntry], query: String) -> [VoiceHistoryEntry] {
+        let normalized = normalizedQuery(query)
+        guard !normalized.isEmpty else { return entries }
+        return entries.filter { $0.text.localizedCaseInsensitiveContains(normalized) }
+    }
+
+    static func groups(from entries: [VoiceHistoryEntry], calendar: Calendar = .current) -> [VoiceHistoryDayGroup] {
+        let sorted = entries.sorted { $0.created > $1.created }
+        let byDay = Dictionary(grouping: sorted) { calendar.startOfDay(for: $0.created) }
+        return byDay.map { day, entries in
+            VoiceHistoryDayGroup(day: day, entries: entries)
+        }
+        .sorted { $0.day > $1.day }
+    }
+
+    static func filteredGroups(from entries: [VoiceHistoryEntry], query: String, calendar: Calendar = .current) -> [VoiceHistoryDayGroup] {
+        groups(from: filter(entries, query: query), calendar: calendar)
+    }
+}
+
 enum VoiceHistoryRetention {
     static let values = [0, 1, 3, 7, 30, 90]
     static let defaultDays = 7
