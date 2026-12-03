@@ -1538,7 +1538,9 @@ final class KeyboardController: UIInputViewController {
 
     private func updateReturnTitle() {
         let titles: [UIReturnKeyType: String] = [.send: L10n.text("发送", "Send"), .done: L10n.text("完成", "Done"),
-            .go: L10n.text("前往", "Go"), .next: L10n.text("下一项", "Next"), .join: L10n.text("加入", "Join"), .continue: L10n.text("继续", "Continue")]
+            .go: L10n.text("前往", "Go"), .next: L10n.text("下一项", "Next"), .join: L10n.text("加入", "Join"), .continue: L10n.text("继续", "Continue"),
+            .search: L10n.text("搜索", "Search"), .google: L10n.text("搜索", "Search"), .yahoo: L10n.text("搜索", "Search"),
+            .route: L10n.text("路线", "Route")]
         enterKey?.configuration?.title = composition.spelling.isEmpty
             ? titles[textDocumentProxy.returnKeyType ?? .default, default: L10n.text("换行", "New Line")]
             : L10n.text("回车", "Return")
@@ -1671,8 +1673,8 @@ final class KeyboardController: UIInputViewController {
             return result
         }
         // Only inset the painted cap. The button occupies the entire cell.
-        config.background.cornerRadius = 10
-        config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 3, leading: 2, bottom: 3, trailing: 2)
+        config.background.cornerRadius = 8
+        config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 5, leading: 3, bottom: 5, trailing: 3)
         let color: UIColor
         switch style {
         case .letter, .space: color = Self.keyColor
