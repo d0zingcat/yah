@@ -1282,9 +1282,10 @@ final class KeyboardController: UIInputViewController {
 
     private func refreshEnglishKeyCase() {
         guard let englishShiftKey else { return }
+        let before = textDocumentProxy.documentContextBeforeInput ?? (textDocumentProxy.hasText ? nil : "")
         let enabled = englishShiftOverride ?? (allowsEnglishTypingAssistance && EnglishTyping.shouldCapitalize(
             textDocumentProxy.autocapitalizationType ?? .sentences,
-            before: textDocumentProxy.documentContextBeforeInput
+            before: before
         ))
         englishShifted = enabled
         let traits: UIAccessibilityTraits = enabled ? [.button, .selected] : .button
