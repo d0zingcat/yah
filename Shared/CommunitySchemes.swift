@@ -69,6 +69,63 @@ struct PersonalLexicon {
         }
     }
 
+    struct ImportPreview {
+        struct Change {
+            let entry: Entry
+            let oldWeight: Int32?
+        }
+
+        let fileName: String
+        let entries: [Entry]
+        let baseline: [Entry]
+        let sampleChanges: [Change]
+        let addedCount: Int
+        let updatedCount: Int
+        let unchangedCount: Int
+        let exceedsLimit: Bool
+
+        var isAllUnchanged: Bool { addedCount == 0 && updatedCount == 0 }
+        var canImport: Bool { !isAllUnchanged && !exceedsLimit }
+
+        static func make(fileName: String, parsed: [Entry], current: [Entry]) -> ImportPreview {
+            let incoming = merged([], parsed)
+            let existing = keyed(current)
+            var samples: [Change] = []
+            var added = 0
+            var updated = 0
+            var unchanged = 0
+            for entry in incoming {
+                let oldWeight = existing[entry.id]?.weight
+                if oldWeight == entry.weight {
+                    unchanged += 1
+                    continue
+                }
+                if oldWeight == nil {
+                    added += 1
+                } else {
+                    updated += 1
+                }
+                if samples.count < 10 {
+                    samples.append(Change(entry: entry, oldWeight: oldWeight))
+                }
+            }
+            let result = merged(current, incoming)
+            return ImportPreview(
+                fileName: fileName, entries: incoming, baseline: current, sampleChanges: samples,
+                addedCount: added, updatedCount: updated, unchangedCount: unchanged,
+                exceedsLimit: serialize(result).utf8.count > textLimit
+            )
+        }
+
+        func matches(current: [Entry]) -> Bool {
+            keyed(baseline) == keyed(current)
+        }
+
+        func refreshed(current: [Entry]) -> ImportPreview {
+            Self.make(fileName: fileName, parsed: entries, current: current)
+        }
+    }
+
     static let textLimit = 4 * 1024 * 1024
     private static let nineKeyHeader = "# Yah generated nine-key codes\n"
 
@@ -140,9 +197,14 @@ struct PersonalLexicon {
         entries.map { "\($0.phrase)\t\($0.code)\t\($0.weight)\n" }.joined()
     }
 
+    private static func keyed(_ entries: [Entry]) -> [Entry.Key: Entry] {
+        var result: [Entry.Key: Entry] = [:]
+        for entry in entries { result[entry.id] = entry }
+        return result
+    }
+
     static func merged(_ existing: [Entry], _ updates: [Entry]) -> [Entry] {
-        var keyed: [Entry.Key: Entry] = [:]
-        for entry in existing { keyed[entry.id] = entry }
+        var keyed = keyed(existing)
         for entry in updates { keyed[entry.id] = entry }
         return keyed.values.sorted {
             if $0.code != $1.code { return $0.code < $1.code }
@@ -166,11 +228,90 @@ struct PersonalLexicon {
     }
 
     static func load() throws -> [Entry] {
-        let url = try file()
+        try load(from: file())
+    }
+
+    static func load(from url: URL) throws -> [Entry] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
         let text = try String(contentsOf: url, encoding: .utf8)
         let end = text.range(of: nineKeyHeader)?.lowerBound ?? text.endIndex
         let body = Data(text[..<end].utf8)
         return body.isEmpty ? [] : try parse(body)
+    }
+}
+
+actor PersonalLexiconStore {
+    private enum EditError: LocalizedError {
+        case duplicate
+
+        var errorDescription: String? {
+            L10n.text("已有相同词条和编码，请使用其他词条或编码。",
+                      "This phrase and code already exist. Choose a different phrase or code.")
+        }
+    }
+
+    static let shared = PersonalLexiconStore()
+    private let destination: URL?
+
+    init(destination: URL? = nil) {
+        self.destination = destination
+    }
+
+    func load() throws -> [PersonalLexicon.Entry] {
+        try PersonalLexicon.load(from: file())
+    }
+
+    private func file() throws -> URL {
+        try destination ?? PersonalLexicon.file()
+    }
+
+    private func write(_ entries: [PersonalLexicon.Entry]) throws {
+        try PersonalLexicon.table(entries).write(to: file(), options: [.atomic, .completeFileProtection])
+    }
+
+    func change(removing old: PersonalLexicon.Entry? = nil, adding updates: [PersonalLexicon.Entry] = []) throws -> [PersonalLexicon.Entry] {
+        var current = try load()
+        if let old {
+            guard let index = current.firstIndex(of: old) else { throw PersonalLexicon.ImportError.changed }
+            guard !updates.contains(where: { update in
+                update.id != old.id && current.contains { $0.id == update.id }
+            }) else { throw EditError.duplicate }
+            current.remove(at: index)
+        }
+        let result = PersonalLexicon.merged(current, updates)
+        try write(result)
+        return result
+    }
+
+    enum ApplyOutcome {
+        case applied(entries: [PersonalLexicon.Entry], added: Int, updated: Int)
+        case stale(PersonalLexicon.ImportPreview)
+    }
+
+    func previewImport(from url: URL) throws -> PersonalLexicon.ImportPreview {
+        let parsed = try readImport(from: url)
+        return PersonalLexicon.ImportPreview.make(fileName: url.lastPathComponent, parsed: parsed, current: try load())
+    }
+
+    private func readImport(from url: URL) throws -> [PersonalLexicon.Entry] {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard try handle.seekToEnd() <= PersonalLexicon.textLimit else { throw PersonalLexicon.ImportError.tooLarge }
+        try handle.seek(toOffset: 0)
+        let data = try handle.read(upToCount: PersonalLexicon.textLimit + 1) ?? Data()
+        let dictionary = url.lastPathComponent.lowercased().hasSuffix(".dict.yaml")
+        return try PersonalLexicon.parse(data, rimeDictionary: dictionary)
+    }
+
+    func apply(_ preview: PersonalLexicon.ImportPreview) throws -> ApplyOutcome {
+        let current = try load()
+        guard preview.matches(current: current) else { return .stale(preview.refreshed(current: current)) }
+        guard !preview.exceedsLimit else { throw PersonalLexicon.ImportError.tooLarge }
+        guard !preview.isAllUnchanged else { return .applied(entries: current, added: 0, updated: 0) }
+        let result = PersonalLexicon.merged(current, preview.entries)
+        try write(result)
+        return .applied(entries: result, added: preview.addedCount, updated: preview.updatedCount)
     }
 }
