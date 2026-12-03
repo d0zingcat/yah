@@ -228,6 +228,10 @@ final class KeyboardController: UIInputViewController {
               VoiceHandoff.standby() == nil, startingVoice == nil else { return }
         voiceLaunchCheck?.cancel()
         if let launch = standbyLaunch {
+            if VoiceHandoff.failure(for: launch.id) != nil {
+                updateVoiceHandoff()
+                return
+            }
             VoiceHandoff.cancelStandbyLaunch(launch.id)
             VoiceDelivery.clearArmedOrigin(launch.id)
             standbyLaunch = nil
@@ -628,9 +632,18 @@ final class KeyboardController: UIInputViewController {
     private func updateVoiceHandoff() {
         let now = Date()
         let document = currentDocumentID
-        if let launch = standbyLaunch, launch.expires <= now {
-            VoiceDelivery.clearArmedOrigin(launch.id)
-            standbyLaunch = nil
+        if let launch = standbyLaunch {
+            if let failure = VoiceHandoff.failure(for: launch.id),
+               let document = VoiceDelivery.armedOrigin(for: launch.id)?.document {
+                voiceLaunchCheck?.cancel()
+                standbyLaunch = nil
+                singleSource = nil
+                VoiceDelivery.clearArmedOrigin(launch.id)
+                voiceMessage = ({ failure }, document, now.addingTimeInterval(16))
+            } else if launch.expires <= now {
+                VoiceDelivery.clearArmedOrigin(launch.id)
+                standbyLaunch = nil
+            }
         }
         let session = VoiceHandoff.activeRecording()
         let pending = VoiceHandoff.pending()
@@ -646,7 +659,8 @@ final class KeyboardController: UIInputViewController {
             let stillActive = visibleSession?.id == auto.recording
                 || startingVoice?.recording == auto.recording
                 || waitingForVoice?.recording == auto.recording
-            if !stillActive || now.timeIntervalSince(auto.startedAt) > 5 {
+            if !stillActive || now.timeIntervalSince(auto.startedAt) > 5
+                || VoiceHandoff.failure(for: auto.recording) != nil {
                 autoStartedVoice = nil
             } else if let document {
                 let needsRebind = (startingVoice?.recording == auto.recording && startingVoice?.document != document)
