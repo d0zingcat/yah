@@ -1,5 +1,4 @@
 import UIKit
-import ObjectiveC
 
 /// Bundle ID to URL scheme catalog. Entries need on-device confirmation that they resume the previous screen.
 enum KnownAppSchemes {
@@ -47,9 +46,19 @@ final class HostReturn {
         return value
     }
 
-    /// Tier 1: system navigation action. Tier 2: known URL scheme. Tier 3: LSApplicationWorkspace.
-    /// Tier 4: report failure so the UI shows the manual return guide.
-    func returnToHost(hint: String?) async -> Outcome {
+    func canAttemptReturn(hint: String?) -> Bool {
+        let bundleID: String?
+        if let hint, HostAppObserver.isAcceptable(hint) {
+            bundleID = hint
+        } else {
+            bundleID = HostAppObserver.shared.recentHost()
+        }
+        guard let bundleID, HostAppObserver.isAcceptable(bundleID) else { return false }
+        return KnownAppSchemes.url(for: bundleID) != nil
+    }
+
+    /// Returns to a known host app using its registered URL scheme.
+    func returnToHost(hint: String?, waitForHost: Bool = false) async -> Outcome {
         let defaults = UserDefaults.standard
         let enabled = defaults.object(forKey: Self.settingsKey) == nil || defaults.bool(forKey: Self.settingsKey)
         guard enabled, !attemptInFlight else { return .skipped }
@@ -59,17 +68,16 @@ final class HostReturn {
         guard !Task.isCancelled else { return .skipped }
         guard UIApplication.shared.applicationState != .background else { return .skipped }
 
-        if performSystemNavigation() {
-            VoiceDebugLog.info("Host", "return via=systemNavigation hint=\(hint ?? "nil")")
-            return .opened
-        }
-
-        // On cold launch the host bundle ID can arrive well after the app starts.
-        let bundleID: String?
+        var bundleID: String?
         if let hint, HostAppObserver.isAcceptable(hint) {
             bundleID = hint
         } else {
-            bundleID = await HostAppObserver.shared.waitForHost(timeout: 2)
+            bundleID = HostAppObserver.shared.recentHost()
+            if bundleID == nil, waitForHost {
+                bundleID = await HostAppObserver.shared.waitForHost(timeout: 2)
+                guard !Task.isCancelled else { return .skipped }
+                guard UIApplication.shared.applicationState != .background else { return .skipped }
+            }
         }
         guard !Task.isCancelled else { return .skipped }
         guard let bundleID, HostAppObserver.isAcceptable(bundleID) else {
@@ -77,54 +85,17 @@ final class HostReturn {
             return .noTarget
         }
 
-        if let url = KnownAppSchemes.url(for: bundleID) {
-            if await open(url) {
-                VoiceDebugLog.info("Host", "return via=urlScheme bundle=\(bundleID)")
-                return .opened
-            }
-            VoiceDebugLog.warning("Host", "return urlScheme failed bundle=\(bundleID)")
+        guard let url = KnownAppSchemes.url(for: bundleID) else {
+            VoiceDebugLog.warning("Host", "return noTarget hint=\(hint ?? "nil")")
+            return .noTarget
         }
-        guard !Task.isCancelled else { return .skipped }
-
-        if openViaWorkspace(bundleID: bundleID) {
-            VoiceDebugLog.info("Host", "return via=workspace bundle=\(bundleID)")
+        let opened = await open(url)
+        if opened {
+            VoiceDebugLog.info("Host", "return via=urlScheme bundle=\(bundleID)")
             return .opened
         }
-        VoiceDebugLog.warning("Host", "return failed bundle=\(bundleID) schemeKnown=\(KnownAppSchemes.url(for: bundleID) != nil)")
-        return KnownAppSchemes.url(for: bundleID) == nil ? .noTarget : .failed
-    }
-
-    /// Reflective and best-effort: iOS 17+ often leaves the ivar nil, in which case callers fall back.
-    private func performSystemNavigation() -> Bool {
-        let ivarName = ["_", "system", "Navigation", "Action"].joined()
-        let sendName = ["send", "Response", "For", "Destination:"].joined()
-        let destinationsKey = ["dest", "inations"].joined()
-        guard let ivar = class_getInstanceVariable(UIApplication.self, ivarName),
-              let action = object_getIvar(UIApplication.shared, ivar) as? NSObject else { return false }
-        let selector = NSSelectorFromString(sendName)
-        guard action.responds(to: selector),
-              let destination = (action.value(forKey: destinationsKey) as? [NSNumber])?.first?.intValue,
-              let method = class_getInstanceMethod(type(of: action), selector) else { return false }
-        typealias Send = @convention(c) (AnyObject, Selector, Int) -> Void
-        let send = unsafeBitCast(method_getImplementation(method), to: Send.self)
-        send(action, selector, destination)
-        return true
-    }
-
-    private func openViaWorkspace(bundleID: String) -> Bool {
-        let className = ["LS", "Application", "Workspace"].joined()
-        let defaultName = ["default", "Workspace"].joined()
-        let openName = ["open", "Application", "With", "BundleID:"].joined()
-        guard let cls = NSClassFromString(className) as? NSObject.Type else { return false }
-        let defaultSelector = NSSelectorFromString(defaultName)
-        guard cls.responds(to: defaultSelector),
-              let workspace = cls.perform(defaultSelector)?.takeUnretainedValue() as? NSObject else { return false }
-        let openSelector = NSSelectorFromString(openName)
-        guard workspace.responds(to: openSelector),
-              let method = class_getInstanceMethod(type(of: workspace), openSelector) else { return false }
-        typealias Open = @convention(c) (AnyObject, Selector, NSString) -> ObjCBool
-        let open = unsafeBitCast(method_getImplementation(method), to: Open.self)
-        return open(workspace, openSelector, bundleID as NSString).boolValue
+        VoiceDebugLog.warning("Host", "return failed bundle=\(bundleID) via=urlScheme")
+        return .failed
     }
 
     private func open(_ url: URL) async -> Bool {

@@ -893,7 +893,7 @@ private struct VoiceSetupView: View {
             return
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        if autoReturnToHostApp {
+        if autoReturnToHostApp && HostReturn.shared.canAttemptReturn(hint: hint) {
             handoffOverlay = .returning(launchID: launchID, expires: expires)
             returnTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 120_000_000)
@@ -906,6 +906,12 @@ private struct VoiceSetupView: View {
                         handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: true)
                     }
                 }
+            }
+        } else if autoReturnToHostApp {
+            handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: true)
+            returnTask = Task { @MainActor in
+                let outcome = await HostReturn.shared.returnToHost(hint: hint, waitForHost: true)
+                VoiceDebugLog.info("Host", "returnToHost hint=\(hint ?? "nil") outcome=\(outcome)")
             }
         } else {
             handoffOverlay = .ready(launchID: launchID, expires: expires, autoStarts: true)
