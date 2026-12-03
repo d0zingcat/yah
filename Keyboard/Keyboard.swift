@@ -85,9 +85,14 @@ final class KeyboardController: UIInputViewController {
 
     private var isKeyboardVisible = false
     private var visibleSince: Date?
+    private var isDiagnosticsActive = false
 
     deinit {
         backspaceTimer?.invalidate()
+        if isDiagnosticsActive {
+            CrashDiagnostics.markInactive()
+            isDiagnosticsActive = false
+        }
     }
 
     private func startStandbyDictation(in standby: VoiceHandoff.Standby, document source: UUID, refreshUI: Bool = true) -> Bool {
@@ -371,12 +376,15 @@ final class KeyboardController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        CrashDiagnostics.install(process: .keyboard)
+        isDiagnosticsActive = true
         VoiceDelivery.prune()
         if UserDefaults.standard.bool(forKey: Self.contextPreference) { enableContextualRanking() }
         let sharedScheme = UserDefaults(suiteName: "group.local.yah.voice")?.string(forKey: "scheme")
         if let saved = sharedScheme ?? UserDefaults.standard.string(forKey: "scheme"),
            let choice = Scheme(rawValue: saved),
            composition.useSchema(saved) { scheme = choice }
+        VoiceDebugLog.info("KB", "viewDidLoad scheme=\(scheme.rawValue) fullAccess=\(hasFullAccess)")
         composition.setOutputForm(outputForm)
         view.backgroundColor = Self.background
         let stack = UIStackView()
@@ -835,6 +843,8 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        CrashDiagnostics.markActive()
+        isDiagnosticsActive = true
         resetTransientInteractionState()
         if refreshDisplayLanguage() { rebuild() }
         lastDeliveryLookup = nil
@@ -910,6 +920,10 @@ final class KeyboardController: UIInputViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        if isDiagnosticsActive {
+            CrashDiagnostics.markInactive()
+            isDiagnosticsActive = false
+        }
         isKeyboardVisible = false
         visibleSince = nil
         contextualRanking?.clear()
@@ -920,6 +934,11 @@ final class KeyboardController: UIInputViewController {
         voiceLaunchCheck = nil
         voiceRefresh.stop()
         voicePanel.hide()
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        VoiceDebugLog.warning("KB", "didReceiveMemoryWarning visible=\(isKeyboardVisible) composing=\(!composition.spelling.isEmpty)")
     }
 
     override func textDidChange(_ textInput: UITextInput?) {

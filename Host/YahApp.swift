@@ -12,6 +12,9 @@ struct YahApp: App {
 
     init() {
         VoiceHistoryStore.reportError = { VoiceDebugLog.warning("history", $0) }
+        CrashDiagnostics.install(process: .host)
+        CrashDiagnostics.startMetricKit()
+        VoiceDebugLog.info("Host", "app launched")
         HostAppObserver.shared.start()
     }
 
@@ -93,7 +96,12 @@ private struct YahRootView: View {
             openDictation()
         }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { refreshKeyboardActivation() }
+            if phase == .active {
+                CrashDiagnostics.markActive()
+                refreshKeyboardActivation()
+            } else if phase == .background {
+                CrashDiagnostics.markInactive()
+            }
         }
         .onChange(of: onboardingCompleted) { completed in
             if completed { ensureKeyboardTicket() }
@@ -748,7 +756,7 @@ private struct VoiceSetupView: View {
                 }
 
                 Section(L10n.text("诊断", "Diagnostics")) {
-                    NavigationLink(L10n.text("语音调试日志", "Dictation debug log"), value: VoiceDestination.debugLog)
+                    NavigationLink(L10n.text("诊断与日志", "Diagnostics & logs"), value: VoiceDestination.debugLog)
                 }
 
             }
@@ -1699,11 +1707,126 @@ private struct VoiceHistoryView: View {
 }
 
 private struct VoiceDebugLogView: View {
+    private enum SectionTab: String, CaseIterable, Identifiable {
+        case crashes
+        case logs
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .crashes: return L10n.text("崩溃与诊断", "Crash & Diagnostics")
+            case .logs: return L10n.text("运行日志", "Debug Log")
+            }
+        }
+    }
+
+    @State private var selectedTab: SectionTab = .crashes
+    @State private var reports: [CrashReport] = []
     @State private var logText = ""
-    @State private var copied = false
+    @State private var exportBundle = ""
+    @State private var copiedLog = false
+    @State private var copiedBundle = false
+    @State private var copyTask: Task<Void, Never>?
     @State private var level = VoiceDebugLog.minimumLevel
 
     var body: some View {
+        VStack(spacing: 0) {
+            Picker("", selection: $selectedTab) {
+                ForEach(SectionTab.allCases) { tab in
+                    Text(tab.title).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(.secondarySystemGroupedBackground))
+
+            Divider()
+
+            switch selectedTab {
+            case .crashes:
+                crashesContent
+            case .logs:
+                logsContent
+            }
+        }
+        .navigationTitle(L10n.text("诊断与日志", "Diagnostics & logs"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                ShareLink(
+                    item: exportBundle,
+                    preview: SharePreview(L10n.text("YaH 诊断包", "YaH Diagnostic Bundle"))
+                ) {
+                    Label(L10n.text("导出诊断包", "Export"), systemImage: "square.and.arrow.up")
+                }
+                Button {
+                    reload()
+                } label: {
+                    Label(L10n.text("刷新", "Refresh"), systemImage: "arrow.clockwise")
+                }
+            }
+        }
+        .onAppear {
+            level = VoiceDebugLog.minimumLevel
+            reload()
+        }
+    }
+
+    @ViewBuilder
+    private var crashesContent: some View {
+        List {
+            Section {
+                Button {
+                    copyText(exportBundle, markBundle: true)
+                } label: {
+                    Label(
+                        copiedBundle ? L10n.text("已复制诊断包", "Diagnostic Bundle Copied") : L10n.text("复制完整诊断包", "Copy Diagnostic Bundle"),
+                        systemImage: copiedBundle ? "checkmark.circle.fill" : "doc.on.doc"
+                    )
+                }
+                if !reports.isEmpty {
+                    Button(role: .destructive) {
+                        CrashDiagnostics.clearReports()
+                        reload()
+                    } label: {
+                        Label(L10n.text("清空诊断记录", "Clear Reports"), systemImage: "trash")
+                    }
+                }
+            }
+
+            if reports.isEmpty {
+                Section {
+                    VStack(spacing: 10) {
+                        Image(systemName: "checkmark.shield")
+                            .font(.system(size: 32))
+                            .foregroundStyle(.secondary)
+                        Text(L10n.text("暂无崩溃或异常退出记录", "No crash or unexpected exit reports"))
+                            .font(.headline)
+                        Text(L10n.text("宿主应用、键盘扩展（含 Jetsam/OOM 异常终止）与 MetricKit 诊断会自动保存在此处。", "Host app, keyboard extension (including jetsam/OOM terminations), and MetricKit diagnostics are recorded here automatically."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                }
+            } else {
+                Section(L10n.text("记录（\(reports.count)）", "Reports (\(reports.count))")) {
+                    ForEach(reports) { report in
+                        NavigationLink {
+                            CrashReportDetailView(report: report)
+                        } label: {
+                            CrashReportRow(report: report)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var logsContent: some View {
         VStack(spacing: 0) {
             HStack {
                 Text(L10n.text("采集级别", "Log level"))
@@ -1722,7 +1845,30 @@ private struct VoiceDebugLogView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
             .background(Color(.secondarySystemGroupedBackground))
+
             Divider()
+
+            HStack(spacing: 16) {
+                Button(copiedLog ? L10n.text("已复制", "Copied") : L10n.text("复制日志", "Copy Log")) {
+                    copyText(logText, markBundle: false)
+                }
+                .disabled(logText.isEmpty)
+
+                Spacer()
+
+                Button(L10n.text("清空日志", "Clear Log"), role: .destructive) {
+                    VoiceDebugLog.clear()
+                    reload()
+                }
+                .disabled(logText.isEmpty)
+            }
+            .font(.subheadline)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(Color(.secondarySystemGroupedBackground))
+
+            Divider()
+
             ScrollView {
                 Text(logText.isEmpty ? L10n.text("暂无日志。排查问题时可将采集级别临时切到 Debug，复现后点右上角刷新。", "No logs yet. To troubleshoot, switch to Debug, reproduce the issue, then tap Refresh.") : logText)
                     .font(.system(.caption2, design: .monospaced))
@@ -1731,34 +1877,134 @@ private struct VoiceDebugLogView: View {
                     .padding(12)
             }
         }
-        .navigationTitle(L10n.text("语音调试日志", "Dictation debug log"))
+    }
+
+    private func reload() {
+        reports = CrashDiagnostics.listReports()
+        logText = VoiceDebugLog.read()
+        exportBundle = CrashDiagnostics.exportDiagnosticBundle()
+    }
+
+    private func copyText(_ text: String, markBundle: Bool) {
+        UIPasteboard.general.string = text
+        copiedBundle = markBundle
+        copiedLog = !markBundle
+        copyTask?.cancel()
+        copyTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled {
+                copiedBundle = false
+                copiedLog = false
+            }
+        }
+    }
+}
+
+private struct CrashReportRow: View {
+    let report: CrashReport
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(kindTitle)
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(kindColor.opacity(0.15), in: Capsule())
+                    .foregroundStyle(kindColor)
+
+                Text(processTitle)
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.14), in: Capsule())
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Text(report.date.formatted(date: .abbreviated, time: .shortened))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(report.summary)
+                .font(.subheadline)
+                .lineLimit(2)
+                .foregroundStyle(.primary)
+        }
+        .padding(.vertical, 3)
+    }
+
+    private var kindTitle: String {
+        switch report.kind {
+        case .exception: return L10n.text("异常", "Exception")
+        case .signal: return L10n.text("信号崩溃", "Signal")
+        case .dirtyExit: return L10n.text("异常退出", "Dirty Exit")
+        case .metricKit: return "MetricKit"
+        case .unknown: return L10n.text("诊断", "Diagnostic")
+        }
+    }
+
+    private var kindColor: Color {
+        switch report.kind {
+        case .exception, .signal: return .red
+        case .dirtyExit: return .orange
+        case .metricKit: return .blue
+        case .unknown: return .secondary
+        }
+    }
+
+    private var processTitle: String {
+        switch report.process {
+        case CrashDiagnostics.ProcessRole.host.rawValue: return L10n.text("宿主", "Host")
+        case CrashDiagnostics.ProcessRole.keyboard.rawValue: return L10n.text("键盘", "Keyboard")
+        case CrashDiagnostics.ProcessRole.mac.rawValue: return "Mac"
+        default: return report.process
+        }
+    }
+}
+
+private struct CrashReportDetailView: View {
+    let report: CrashReport
+    @State private var copied = false
+    @State private var copyTask: Task<Void, Never>?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(report.fileName)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                    Text(report.date.formatted(date: .abbreviated, time: .standard))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Divider()
+                Text(report.content)
+                    .font(.system(.caption2, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(14)
+        }
+        .navigationTitle(report.process.capitalized)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button(copied ? L10n.text("已复制", "Copied") : L10n.text("复制", "Copy")) {
-                    UIPasteboard.general.string = logText
+                    UIPasteboard.general.string = report.content
                     copied = true
-                    Task {
+                    copyTask?.cancel()
+                    copyTask = Task {
                         try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        copied = false
+                        if !Task.isCancelled { copied = false }
                     }
                 }
-                .disabled(logText.isEmpty)
-                Button(L10n.text("刷新", "Refresh")) { reload() }
-                Button(L10n.text("清空", "Clear"), role: .destructive) {
-                    VoiceDebugLog.clear()
-                    reload()
+                ShareLink(item: report.content, preview: SharePreview(report.fileName)) {
+                    Label(L10n.text("分享", "Share"), systemImage: "square.and.arrow.up")
                 }
-                .disabled(logText.isEmpty)
             }
         }
-        .onAppear {
-            level = VoiceDebugLog.minimumLevel
-            reload()
-        }
-    }
-
-    private func reload() {
-        logText = VoiceDebugLog.read()
     }
 }
