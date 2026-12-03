@@ -25,72 +25,172 @@ struct YahApp: App {
 
 @MainActor
 private struct YahRootView: View {
+    private enum Destination: Hashable {
+        case typing, dictation, keyboard
+
+        var title: String {
+            switch self {
+            case .typing: L10n.text("输入", "Typing")
+            case .dictation: L10n.text("听写", "Dictation")
+            case .keyboard: L10n.text("键盘", "Keyboard")
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .typing: "chart.bar"
+            case .dictation: "mic"
+            case .keyboard: "keyboard"
+            }
+        }
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("yahKeyboardOnboardingCompleted") private var onboardingCompleted = false
     @AppStorage(L10n.preferenceKey, store: L10n.sharedDefaults)
     private var interfaceLanguage = L10n.Language.system
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @State private var keyboardActivated = false
-    @State private var showingSettings = false
+    @State private var selectedTab = Destination.typing
+    @State private var dictationPath: [VoiceDestination] = []
     @State private var incomingVoiceURL: URL?
 
     var body: some View {
         Group {
             if onboardingCompleted {
-                InputDashboardView(keyboardActivated: keyboardActivated, showSettings: $showingSettings) {
-                    VoiceSetupView(
-                        interfaceLanguage: $interfaceLanguage,
-                        incomingURL: incomingVoiceURL,
-                        onShowOnboarding: {
-                            onboardingCompleted = false
-                            incomingVoiceURL = nil
-                            showingSettings = false
-                        }
-                    )
-                }
-                .transition(.opacity)
+                tabs.transition(.opacity)
             } else {
-                YahKeyboardOnboarding(
-                    keyboardActivated: keyboardActivated,
-                    onEnterSettings: {
-                        onboardingCompleted = true
-                        showingSettings = true
-                    }
-                )
+                YahKeyboardOnboarding(keyboardActivated: keyboardActivated) {
+                    onboardingCompleted = true
+                    ensureKeyboardTicket()
+                    selectedTab = .keyboard
+                }
                 .transition(.opacity)
             }
         }
         .environment(\.locale, L10n.locale(for: interfaceLanguage))
         .animation(.easeInOut(duration: 0.25), value: onboardingCompleted)
-        .onChange(of: showingSettings) { showing in
-            if !showing { incomingVoiceURL = nil }
+        .onAppear {
+            refreshKeyboardActivation()
+            if onboardingCompleted { ensureKeyboardTicket() }
         }
-        .onAppear(perform: refreshKeyboardActivation)
         .onOpenURL { url in
-            if url.scheme == VoiceHandoff.urlScheme, url.host == "settings" {
-                showingSettings = true
-            } else if url.scheme == VoiceHandoff.urlScheme, ["start", "standby", "resume"].contains(url.host ?? "") {
-                onboardingCompleted = true
+            guard url.scheme == VoiceHandoff.urlScheme else { return }
+            switch url.host {
+            case "settings":
+                if onboardingCompleted {
+                    ensureKeyboardTicket()
+                    selectedTab = .keyboard
+                }
+            case "start", "standby", "resume":
                 incomingVoiceURL = url
-                showingSettings = true
+                openDictation()
+            default:
+                break
             }
         }
-        .onChange(of: voiceLaunch.request) { request in
-            guard request != nil else { return }
-            onboardingCompleted = true
-            showingSettings = true
+        .onReceive(voiceLaunch.$request.compactMap { $0 }) { _ in
+            openDictation()
         }
         .onChange(of: scenePhase) { phase in
             if phase == .active { refreshKeyboardActivation() }
+        }
+        .onChange(of: onboardingCompleted) { completed in
+            if completed { ensureKeyboardTicket() }
         }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             refreshKeyboardActivation()
         }
     }
 
+    @ViewBuilder
+    private var tabs: some View {
+        if #available(iOS 18, *) {
+            TabView(selection: $selectedTab) {
+                Tab(Destination.typing.title, systemImage: Destination.typing.symbol, value: .typing) {
+                    InputDashboardView(keyboardActivated: keyboardActivated)
+                }
+                Tab(Destination.dictation.title, systemImage: Destination.dictation.symbol, value: .dictation) {
+                    dictation
+                }
+                Tab(Destination.keyboard.title, systemImage: Destination.keyboard.symbol, value: .keyboard) {
+                    keyboardSettings
+                }
+            }
+        } else {
+            TabView(selection: $selectedTab) {
+                InputDashboardView(keyboardActivated: keyboardActivated)
+                    .tabItem { tabLabel(.typing) }
+                    .tag(Destination.typing)
+                dictation
+                    .tabItem { tabLabel(.dictation) }
+                    .tag(Destination.dictation)
+                keyboardSettings
+                    .tabItem { tabLabel(.keyboard) }
+                    .tag(Destination.keyboard)
+            }
+        }
+    }
+
+    private func tabLabel(_ tab: Destination) -> some View {
+        Label(tab.title, systemImage: tab.symbol)
+    }
+
+    private var dictation: some View {
+        VoiceSetupView(path: $dictationPath, incomingURL: $incomingVoiceURL, isSelected: selectedTab == .dictation)
+    }
+
+    private var keyboardSettings: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Picker(L10n.text("界面语言", "Interface language"), selection: $interfaceLanguage) {
+                        Text(L10n.text("跟随系统", "System")).tag(L10n.Language.system)
+                        Text("简体中文").tag(L10n.Language.simplifiedChinese)
+                        Text("English").tag(L10n.Language.english)
+                    }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("interface-language-picker")
+                }
+                Section {
+                    NavigationLink(L10n.text("查看键盘启用引导", "View keyboard setup guide")) {
+                        KeyboardSetupGuide(keyboardActivated: keyboardActivated)
+                    }
+                    NavigationLink(L10n.text("社区输入方案", "Community input schemes")) {
+                        CommunitySchemeSettings()
+                    }
+                } footer: {
+                    Text(L10n.text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。", "Add YaH in Settings → General → Keyboard → Keyboards. To use continuous dictation, tap YaH in the list and turn on Allow Full Access."))
+                }
+            }
+            .navigationTitle(Destination.keyboard.title)
+        }
+    }
+
+    private func openDictation() {
+        dictationPath.removeAll()
+        onboardingCompleted = true
+        ensureKeyboardTicket()
+        selectedTab = .dictation
+    }
+
     private func refreshKeyboardActivation() {
         keyboardActivated = UserDefaults(suiteName: "group.local.yah.voice")?
             .bool(forKey: "yahKeyboardWasActivated") ?? false
+    }
+
+    private func ensureKeyboardTicket() {
+        if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
+    }
+}
+
+private struct KeyboardSetupGuide: View {
+    @Environment(\.dismiss) private var dismiss
+    let keyboardActivated: Bool
+
+    var body: some View {
+        YahKeyboardOnboarding(keyboardActivated: keyboardActivated) { dismiss() }
+            .navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -300,6 +400,10 @@ private struct SaveToastView: View {
     }
 }
 
+private enum VoiceDestination: Hashable {
+    case history, debugLog
+}
+
 @MainActor
 private struct VoiceSetupView: View {
     private enum Phase { case idle, requestingPermission, recording, transcribing }
@@ -321,7 +425,6 @@ private struct VoiceSetupView: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
-    @Binding private var interfaceLanguage: L10n.Language
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @AppStorage("voiceStandbyMinutes") private var standbyMinutes = 10
     @State private var configuration = VoiceConfiguration.defaults
@@ -379,7 +482,6 @@ private struct VoiceSetupView: View {
     @State private var pendingSpeech: PendingSpeech?
     @State private var startTask: Task<Void, Never>?
     @State private var saveSucceeded = false
-    private let onShowOnboarding: () -> Void
     private enum SaveState { case idle, saving, saved }
     private struct SaveToast {
         let message: StatusMessage
@@ -392,7 +494,10 @@ private struct VoiceSetupView: View {
     @State private var toastTask: Task<Void, Never>?
     @State private var validationError: StatusMessage?
     @State private var validationSnapshot: VoiceConfiguration?
-    private let incomingURL: URL?
+    @Binding var path: [VoiceDestination]
+    @Binding var incomingURL: URL?
+    let isSelected: Bool
+    @State private var initialized = false
 
     private var standbyStartTitle: StatusMessage {
         standbyMinutes == 0
@@ -400,38 +505,118 @@ private struct VoiceSetupView: View {
             : .init("开启语音待机", "Start dictation standby")
     }
 
-    init(interfaceLanguage: Binding<L10n.Language>, incomingURL: URL? = nil,
-         onShowOnboarding: @escaping () -> Void = {}) {
-        _interfaceLanguage = interfaceLanguage
-        self.incomingURL = incomingURL
-        self.onShowOnboarding = onShowOnboarding
+    init(path: Binding<[VoiceDestination]>, incomingURL: Binding<URL?>, isSelected: Bool) {
+        _path = path
+        _incomingURL = incomingURL
+        self.isSelected = isSelected
     }
 
     var body: some View {
-        form
-            .accessibilityHidden(handoffOverlay != nil)
-            .overlay(alignment: .top) {
-                if let toast {
-                    SaveToastView(text: toast.message.render(), succeeded: toast.succeeded)
-                        .padding(.top, 8)
-                        .padding(.horizontal, 16)
-                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-                        .onTapGesture { dismissToast() }
+        NavigationStack(path: $path) {
+            form
+                .navigationDestination(for: VoiceDestination.self) { destination in
+                    switch destination {
+                    case .history: VoiceHistoryView()
+                    case .debugLog: VoiceDebugLogView()
+                    }
+                }
+                .accessibilityHidden(handoffOverlay != nil)
+                .overlay(alignment: .top) {
+                    if let toast {
+                        SaveToastView(text: toast.message.render(), succeeded: toast.succeeded)
+                            .padding(.top, 8)
+                            .padding(.horizontal, 16)
+                            .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                            .onTapGesture { dismissToast() }
+                    }
+                }
+                .overlay {
+                    if let handoffOverlay {
+                        StandbyHandoffOverlay(
+                            state: handoffOverlay,
+                            standbyMinutes: standbyMinutes,
+                            onStayInApp: {
+                                dismissStandbyReturn()
+                                VoiceHandoff.clearArmedStart(sessionID: standby.session?.id)
+                            },
+                            onEndStandby: { endStandby() }
+                        )
+                    }
+                }
+                .toolbar(handoffOverlay == nil ? .automatic : .hidden, for: .tabBar)
+        }
+        .onAppear(perform: handleSelectedTab)
+        .onChange(of: isSelected) { _ in handleSelectedTab() }
+        .onChange(of: incomingURL) { _ in handleSelectedTab() }
+        .onChange(of: voiceLaunch.standbyLaunch) { _ in
+            if isSelected { consumeStandbyLaunch() }
+        }
+        .onChange(of: voiceLaunch.request) { _ in
+            if isSelected { consumeVoiceLaunch() }
+        }
+        .task(id: pendingSpeech?.name) {
+            guard let pending = pendingSpeech else { return }
+            let remaining = max(0, min(300, pending.expires.timeIntervalSinceNow))
+            try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+            guard !Task.isCancelled, phase == .idle, pendingSpeech?.name == pending.name else { return }
+            pending.remove()
+            pendingSpeech = nil
+        }
+        .onChange(of: standbyMinutes) { minutes in
+            if minutes == 0 {
+                if phase != .recording && phase != .requestingPermission { endStandby() }
+            } else if standby.session != nil {
+                refreshStandbyDeadline()
+            }
+        }
+        .onChange(of: scenePhase) { value in
+            VoiceDebugLog.debug("Host", "scenePhase -> \(value)")
+            if value == .background {
+                dismissStandbyReturn()
+                if enablingStandby { endStandby() }
+                if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() }
+            }
+            if value == .active { handleSelectedTab() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+            VoiceDebugLog.warning("Host", "protectedDataWillBecomeUnavailable -> endStandby")
+            endStandby()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
+            .receive(on: DispatchQueue.main)) { notification in
+            let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            VoiceDebugLog.warning("Host", "AVAudioSession.interruption type=\(String(describing: typeRaw))")
+            if typeRaw == AVAudioSession.InterruptionType.began.rawValue {
+                endStandby()
+                recorder.fail()
+            }
+        }
+        .task {
+            // Dismiss standby activities left by earlier versions.
+            if #available(iOS 16.2, *) {
+                for activity in Activity<VoiceStandbyAttributes>.activities {
+                    await activity.end(nil, dismissalPolicy: .immediate)
                 }
             }
-            .overlay {
-                if let handoffOverlay {
-                    StandbyHandoffOverlay(
-                        state: handoffOverlay,
-                        standbyMinutes: standbyMinutes,
-                        onStayInApp: {
-                            dismissStandbyReturn()
-                            VoiceHandoff.clearArmedStart(sessionID: standby.session?.id)
-                        },
-                        onEndStandby: { endStandby() }
-                    )
-                }
-            }
+        }
+    }
+
+    private func handleSelectedTab() {
+        guard isSelected else { return }
+        if !initialized {
+            initialized = true
+            VoiceHistoryStore.shared.prune()
+            if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
+            if phase == .idle { pendingSpeech = PendingSpeech.restore() }
+            loadConfiguration()
+        }
+        VoiceHandoff.clearExpired()
+        if let url = incomingURL {
+            incomingURL = nil
+            handleVoiceURL(url)
+        }
+        consumeStandbyLaunch()
+        consumeVoiceLaunch()
     }
 
     @ViewBuilder
@@ -461,15 +646,6 @@ private struct VoiceSetupView: View {
 
     private var form: some View {
             Form {
-                Section {
-                    Picker(L10n.text("界面语言", "Interface language"), selection: $interfaceLanguage) {
-                        Text(L10n.text("跟随系统", "System")).tag(L10n.Language.system)
-                        Text("简体中文").tag(L10n.Language.simplifiedChinese)
-                        Text("English").tag(L10n.Language.english)
-                    }
-                    .pickerStyle(.menu)
-                    .accessibilityIdentifier("interface-language-picker")
-                }
                 Section {
                     Picker(L10n.text("语音待机时间", "Dictation standby"), selection: $standbyMinutes) {
                         Text(L10n.text("仅单次（录完即停）", "One recording")).tag(0)
@@ -566,99 +742,23 @@ private struct VoiceSetupView: View {
                 .disabled(phase != .idle)
 
                 Section {
-                    NavigationLink(L10n.text("转写历史", "Transcript history")) { VoiceHistoryView() }
+                    NavigationLink(L10n.text("转写历史", "Transcript history"), value: VoiceDestination.history)
                 } footer: {
                     Text(L10n.text("转写结果只保存在本机，可在历史页调整保留天数。", "Transcripts are stored on this device. You can change how long they’re kept in Transcript history."))
                 }
 
-                Section(L10n.text("拼音键盘", "Pinyin keyboard")) {
-                    Button(L10n.text("查看键盘启用引导", "View keyboard setup guide"), action: onShowOnboarding)
-                    NavigationLink(L10n.text("社区输入方案", "Community input schemes")) { CommunitySchemeSettings() }
-                    Text(L10n.text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。", "Add YaH in Settings → General → Keyboard → Keyboards. To use continuous dictation, tap YaH in the list and turn on Allow Full Access."))
-                }
-
                 Section(L10n.text("诊断", "Diagnostics")) {
-                    NavigationLink(L10n.text("语音调试日志", "Dictation debug log")) { VoiceDebugLogView() }
+                    NavigationLink(L10n.text("语音调试日志", "Dictation debug log"), value: VoiceDestination.debugLog)
                 }
 
             }
-            .navigationTitle(L10n.text("设置", "Settings"))
+            .navigationTitle(L10n.text("听写", "Dictation"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar(.visible, for: .navigationBar)
             .onChange(of: configuration) { value in
                 if let snapshot = validationSnapshot, value != snapshot {
                     validationError = nil
                     validationSnapshot = nil
-                }
-            }
-            .task {
-                // Dismiss standby activities left by earlier versions.
-                if #available(iOS 16.2, *) {
-                    for activity in Activity<VoiceStandbyAttributes>.activities {
-                        await activity.end(nil, dismissalPolicy: .immediate)
-                    }
-                }
-            }
-            .onAppear {
-                VoiceHistoryStore.shared.prune()
-                if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
-                VoiceHandoff.clearExpired()
-                if phase == .idle { pendingSpeech = PendingSpeech.restore() }
-                loadConfiguration()
-                consumeStandbyLaunch(isActive: scenePhase == .active)
-                consumeVoiceLaunch()
-                if let incomingURL { handleVoiceURL(incomingURL) }
-            }
-            .task(id: pendingSpeech?.name) {
-                guard let pending = pendingSpeech else { return }
-                let remaining = max(0, min(300, pending.expires.timeIntervalSinceNow))
-                try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
-                guard !Task.isCancelled, phase == .idle, pendingSpeech?.name == pending.name else { return }
-                pending.remove()
-                pendingSpeech = nil
-            }
-            .onChange(of: incomingURL) { url in
-                if let url { handleVoiceURL(url) }
-            }
-            .onChange(of: voiceLaunch.standbyLaunch) { _ in consumeStandbyLaunch() }
-            .onChange(of: voiceLaunch.request) { _ in consumeVoiceLaunch() }
-            .onChange(of: standbyMinutes) { minutes in
-                if minutes == 0 {
-                    if phase != .recording && phase != .requestingPermission { endStandby() }
-                } else if standby.session != nil {
-                    refreshStandbyDeadline()
-                }
-            }
-            .onDisappear {
-                toastTask?.cancel()
-                saveResetTask?.cancel()
-                dismissStandbyReturn()
-                if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() }
-            }
-            .onChange(of: scenePhase) { value in
-                VoiceDebugLog.debug("Host", "scenePhase -> \(value)")
-                if value == .background {
-                    dismissStandbyReturn()
-                    if enablingStandby { endStandby() }
-                    if recorder.keyboardSessionID == nil && standby.session == nil { cancelRecording() }
-                }
-                if value == .active {
-                    VoiceHandoff.clearExpired()
-                    consumeStandbyLaunch(isActive: true)
-                    consumeVoiceLaunch(isActive: true)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
-                VoiceDebugLog.warning("Host", "protectedDataWillBecomeUnavailable -> endStandby")
-                endStandby()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
-                .receive(on: DispatchQueue.main)) { notification in
-                let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                VoiceDebugLog.warning("Host", "AVAudioSession.interruption type=\(String(describing: typeRaw))")
-                if typeRaw == AVAudioSession.InterruptionType.began.rawValue {
-                    endStandby()
-                    recorder.fail()
                 }
             }
     }
