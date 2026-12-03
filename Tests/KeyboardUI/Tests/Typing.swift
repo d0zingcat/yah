@@ -3,9 +3,9 @@ import XCTest
 final class Typing: KeyboardUITest {
     func testBackspaceRepeatInTextAndComposition() {
         tap("英")
-        type("abcdefghij")
+        type("Abcdefghij")
         tap("退格")
-        XCTAssertEqual(field.value as? String, "abcdefghi")
+        XCTAssertEqual(field.value as? String, "Abcdefghi")
         keyboardButton("退格").press(forDuration: 0.7)
         let remaining = (field.value as? String ?? "").count
         XCTAssertGreaterThan(remaining, 0)
@@ -22,14 +22,30 @@ final class Typing: KeyboardUITest {
     func testNineKeyBackspaceRepeat() {
         chooseScheme("九宫格")
         tap("英")
-        type("abcdefghij")
+        type("Abcdefghij")
         tap("中")
         tap("⌫")
-        XCTAssertEqual(field.value as? String, "abcdefghi")
+        XCTAssertEqual(field.value as? String, "Abcdefghi")
         keyboardButton("⌫").press(forDuration: 0.7)
         let remaining = (field.value as? String ?? "").count
         XCTAssertGreaterThan(remaining, 0)
         XCTAssertLessThan(remaining, 8)
+    }
+
+    func testEnglishCompletionAndSentenceCapitalization() {
+        tap("英")
+        type("Hel")
+        XCTAssertEqual(field.value as? String, "Hel")
+
+        let completion = host.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "english-completion:Hel")).firstMatch
+        XCTAssertTrue(completion.waitForExistence(timeout: 3))
+        let word = completion.label
+        XCTAssertTrue(word.hasPrefix("Hel") && word.count > 3)
+        completion.tap()
+        XCTAssertEqual(field.value as? String, word + " ")
+
+        for key in ["x", ".", "空格", "N", "回车", "Shift", "l", "o", "空格"] { tap(key) }
+        XCTAssertEqual(field.value as? String, word + " x. N\nlo ")
     }
 
     func testTwoMistapsAndUndo() {

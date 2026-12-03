@@ -16,6 +16,7 @@ final class HarnessScene: UIResponder, UIWindowSceneDelegate {
         controller.view.backgroundColor = .systemBackground
         let text = TargetView(frame: CGRect(x: 30, y: 160, width: 320, height: 120))
         text.accessibilityIdentifier = "target"
+        text.autocapitalizationType = .sentences
         controller.view.addSubview(text)
         window.rootViewController = controller
         self.window = window
