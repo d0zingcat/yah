@@ -1489,16 +1489,18 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func addFlickSymbol(_ symbol: Character, to cap: UIButton) {
+        guard appearance.flickSymbols else { return }
         let hint = UILabel()
         hint.text = String(symbol)
         hint.textColor = .secondaryLabel
         hint.font = .systemFont(ofSize: 9, weight: .medium)
+        hint.textAlignment = .center
         hint.isAccessibilityElement = false
         hint.translatesAutoresizingMaskIntoConstraints = false
         cap.addSubview(hint)
         NSLayoutConstraint.activate([
-            hint.topAnchor.constraint(equalTo: cap.topAnchor, constant: 4),
-            hint.trailingAnchor.constraint(equalTo: cap.trailingAnchor, constant: -5)
+            hint.topAnchor.constraint(equalTo: cap.topAnchor, constant: 6),
+            hint.centerXAnchor.constraint(equalTo: cap.centerXAnchor)
         ])
         let flick = SymbolFlick(target: self, action: #selector(insertFlickSymbol(_:)))
         flick.symbol = symbol
@@ -1664,6 +1666,13 @@ final class KeyboardController: UIInputViewController {
             if appearance.haptics { playKeyFeedback() } else { feedback = nil }
             refresh()
         }
+        let flickSymbols = UIAction(title: L10n.text("上滑数字符号", "Swipe-Up Symbols"), state: appearance.flickSymbols ? .on : .off) { [weak self] _ in
+            guard let self else { return }
+            appearance.flickSymbols.toggle()
+            appearance.save()
+            rebuild()
+            refresh()
+        }
         let reset = UIAction(title: L10n.text("恢复默认外观", "Reset Appearance")) { [weak self] _ in
             guard let self else { return }
             appearance = KeyboardAppearance()
@@ -1672,7 +1681,7 @@ final class KeyboardController: UIInputViewController {
             updateAppearance()
         }
         return UIMenu(title: L10n.text("外观与触感", "Appearance"), image: UIImage(systemName: "textformat.size"),
-                      children: [height, font, haptics, reset])
+                      children: [height, font, haptics, flickSymbols, reset])
     }
 
     private func styledButton(_ title: String, style: KeyStyle, key: UIButton = UIButton(type: .custom)) -> UIButton {
@@ -1945,6 +1954,7 @@ final class KeyboardController: UIInputViewController {
             heightLevel: appearance.height.rawValue,
             fontLevel: appearance.font.rawValue,
             hapticsEnabled: appearance.haptics,
+            flickSymbolsEnabled: appearance.flickSymbols,
             contextualEnabled: contextualRanking != nil,
             phrases: phrases.entries,
             canSaveSelection: textDocumentProxy.selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
@@ -2007,6 +2017,14 @@ final class KeyboardController: UIInputViewController {
             appearance.haptics.toggle()
             appearance.save()
             if appearance.haptics { playKeyFeedback() } else { feedback = nil }
+            refresh()
+            refreshSettingsPanel()
+        }
+        settingsPanel.onToggleFlickSymbols = { [weak self] in
+            guard let self else { return }
+            appearance.flickSymbols.toggle()
+            appearance.save()
+            rebuild()
             refresh()
             refreshSettingsPanel()
         }
@@ -2171,6 +2189,7 @@ private final class KeyboardSettingsPanel: UIView {
         let heightLevel: Int
         let fontLevel: Int
         let hapticsEnabled: Bool
+        let flickSymbolsEnabled: Bool
         let contextualEnabled: Bool
         let phrases: [String]
         let canSaveSelection: Bool
@@ -2199,6 +2218,7 @@ private final class KeyboardSettingsPanel: UIView {
     var onSetHeight: ((Int) -> Void)?
     var onSetFont: ((Int) -> Void)?
     var onToggleHaptics: (() -> Void)?
+    var onToggleFlickSymbols: (() -> Void)?
     var onResetAppearance: (() -> Void)?
     var onToggleContextual: (() -> Void)?
     var onInsertPhrase: ((String) -> Void)?
@@ -2389,14 +2409,19 @@ private final class KeyboardSettingsPanel: UIView {
             makeActionChip(title: state.hapticsEnabled ? L10n.text("按键触感：开", "Key Haptics On") : L10n.text("按键触感：关", "Key Haptics Off"),
                            icon: "hand.tap",
                            active: state.hapticsEnabled) { [weak self] in self?.onToggleHaptics?() },
-            makeActionChip(title: L10n.text("恢复默认", "Reset Defaults"), icon: "arrow.counterclockwise", active: false) { [weak self] in
-                self?.onResetAppearance?()
-            }
+            makeActionChip(title: state.flickSymbolsEnabled ? L10n.text("上滑符号：开", "Swipe-Up Symbols On") : L10n.text("上滑符号：关", "Swipe-Up Symbols Off"),
+                           icon: "hand.draw",
+                           active: state.flickSymbolsEnabled) { [weak self] in self?.onToggleFlickSymbols?() }
         ])
         bottomRow.distribution = .fillEqually
         bottomRow.spacing = 8
         bottomRow.heightAnchor.constraint(equalToConstant: 40).isActive = true
         contentStack.addArrangedSubview(bottomRow)
+        let reset = makeActionChip(title: L10n.text("恢复默认", "Reset Defaults"), icon: "arrow.counterclockwise", active: false) { [weak self] in
+            self?.onResetAppearance?()
+        }
+        reset.heightAnchor.constraint(equalToConstant: 40).isActive = true
+        contentStack.addArrangedSubview(reset)
     }
 
     private func renderPhrases(_ state: State) {
@@ -2582,12 +2607,14 @@ private struct KeyboardAppearance {
     var height: Level = .standard
     var font: Level = .standard
     var haptics = false
+    var flickSymbols = true
 
     static var saved: Self {
         let defaults = UserDefaults.standard
         return Self(height: Level(rawValue: defaults.integer(forKey: "keyboardAppearance.height")) ?? .standard,
                     font: Level(rawValue: defaults.integer(forKey: "keyboardAppearance.font")) ?? .standard,
-                    haptics: defaults.bool(forKey: "keyboardAppearance.haptics"))
+                    haptics: defaults.bool(forKey: "keyboardAppearance.haptics"),
+                    flickSymbols: defaults.object(forKey: "keyboardAppearance.flickSymbols") as? Bool ?? true)
     }
 
     func save() {
@@ -2595,6 +2622,7 @@ private struct KeyboardAppearance {
         defaults.set(height.rawValue, forKey: "keyboardAppearance.height")
         defaults.set(font.rawValue, forKey: "keyboardAppearance.font")
         defaults.set(haptics, forKey: "keyboardAppearance.haptics")
+        defaults.set(flickSymbols, forKey: "keyboardAppearance.flickSymbols")
     }
 }
 

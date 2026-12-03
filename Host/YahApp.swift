@@ -170,6 +170,11 @@ private struct YahRootView: View {
                 } footer: {
                     Text(L10n.text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。", "Add YaH in Settings → General → Keyboard → Keyboards. To use continuous dictation, tap YaH in the list and turn on Allow Full Access."))
                 }
+                Section(L10n.text("诊断", "Diagnostics")) {
+                    NavigationLink(L10n.text("诊断与日志", "Diagnostics & logs")) {
+                        VoiceDebugLogView()
+                    }
+                }
             }
             .navigationTitle(Destination.keyboard.title)
         }
@@ -409,7 +414,7 @@ private struct SaveToastView: View {
 }
 
 private enum VoiceDestination: Hashable {
-    case history, debugLog, historyEntry(UUID)
+    case history, historyEntry(UUID)
 }
 
 @MainActor
@@ -527,7 +532,6 @@ private struct VoiceSetupView: View {
                 .navigationDestination(for: VoiceDestination.self) { destination in
                     switch destination {
                     case .history: VoiceHistoryView()
-                    case .debugLog: VoiceDebugLogView()
                     case .historyEntry(let id): VoiceHistoryEntryDetailView(entryID: id)
                     }
                 }
@@ -755,10 +759,6 @@ private struct VoiceSetupView: View {
                     NavigationLink(L10n.text("转写历史", "Transcript history"), value: VoiceDestination.history)
                 } footer: {
                     Text(L10n.text("转写结果只保存在本机，可在历史页调整保留天数。", "Transcripts are stored on this device. You can change how long they’re kept in Transcript history."))
-                }
-
-                Section(L10n.text("诊断", "Diagnostics")) {
-                    NavigationLink(L10n.text("诊断与日志", "Diagnostics & logs"), value: VoiceDestination.debugLog)
                 }
 
             }
