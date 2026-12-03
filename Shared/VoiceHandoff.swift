@@ -613,9 +613,19 @@ extension VoiceHandoff {
                 throw CocoaError(.fileWriteNoPermission)
             }
             defer { close(fd) }
-            guard flock(fd, LOCK_EX) == 0 else {
-                report(.lock, .acquireLock, .ioFailure)
-                throw CocoaError(.fileWriteUnknown)
+            // A suspended peer can retain the control lock across extension suspension.
+            let deadline = DispatchTime.now() + .milliseconds(100)
+            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                let failure = errno
+                guard failure == EWOULDBLOCK || failure == EINTR else {
+                    report(.lock, .acquireLock, .ioFailure)
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                guard DispatchTime.now() < deadline else {
+                    report(.lock, .acquireLock, .ioFailure)
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                usleep(100)
             }
             defer { flock(fd, LOCK_UN) }
             return try perform()

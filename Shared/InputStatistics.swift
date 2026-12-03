@@ -230,6 +230,69 @@ enum InputStatisticsError: LocalizedError {
 enum InputStatisticsStore {
     private static let group = "group.local.yah.voice"
     private static let queue = DispatchQueue(label: "local.yah.input-statistics", qos: .utility)
+    private static let syncStateLock = NSLock()
+    private static var sharedSyncEnabled = true
+    private static var localDirectoryOverride: URL?
+    private static var sharedDirectoryOverride: URL?
+
+    private static var isSharedSyncEnabled: Bool {
+        syncStateLock.lock()
+        defer { syncStateLock.unlock() }
+        return sharedSyncEnabled
+    }
+
+    static func setSharedSyncEnabled(_ enabled: Bool) {
+        syncStateLock.lock()
+        sharedSyncEnabled = enabled
+        syncStateLock.unlock()
+    }
+
+    static func drainSharedWork(timeout: TimeInterval = 0.25) {
+        let semaphore = DispatchSemaphore(value: 0)
+        queue.async {
+            semaphore.signal()
+        }
+        _ = semaphore.wait(timeout: .now() + max(0, timeout))
+    }
+
+    static func configureDirectoriesForTesting(local: URL?, shared: URL?) {
+        syncStateLock.lock()
+        localDirectoryOverride = local
+        sharedDirectoryOverride = shared
+        syncStateLock.unlock()
+    }
+
+    static func syncPendingToShared() {
+        guard isSharedSyncEnabled else { return }
+        queue.async {
+            guard isSharedSyncEnabled else { return }
+            do {
+                guard let local = try openLocalDatabase() else { return }
+                let hasPending: Bool
+                do {
+                    hasPending = !(try local.pendingRecords().isEmpty)
+                    local.close()
+                } catch {
+                    local.close()
+                    throw error
+                }
+                guard hasPending else { return }
+                _ = withSharedSyncActivity {
+                    do {
+                        guard let shared = try openSharedDatabase() else { return }
+                        defer { shared.close() }
+                        guard let local = try openLocalDatabase() else { return }
+                        defer { local.close() }
+                        _ = try migrate(local: local, into: shared)
+                    } catch {
+                        NSLog("Yah input statistics sync failed: %@", error.localizedDescription)
+                    }
+                }
+            } catch {
+                NSLog("Yah input statistics sync failed: %@", error.localizedDescription)
+            }
+        }
+    }
 
     static func characterCount(in text: String) -> Int {
         text.reduce(into: 0) { count, character in
@@ -272,15 +335,40 @@ enum InputStatisticsStore {
             do {
                 let typed = source == .typed ? count : 0
                 let voice = source == .voice ? count : 0
-                guard let local = try openLocalDatabase() else {
-                    if let shared = try openSharedDatabase() {
-                        try shared.increment(day: day, typed: typed, voice: voice)
-                        return
+                if let local = try openLocalDatabase() {
+                    do {
+                        try local.recordSource(day: day, typed: typed, voice: voice)
+                        local.close()
+                    } catch {
+                        local.close()
+                        throw error
                     }
-                    throw InputStatisticsError.localStorageUnavailable
+                    guard isSharedSyncEnabled else { return }
+                    _ = withSharedSyncActivity {
+                        do {
+                            guard let shared = try openSharedDatabase() else { return }
+                            defer { shared.close() }
+                            guard let local = try openLocalDatabase() else { return }
+                            defer { local.close() }
+                            _ = try migrate(local: local, into: shared)
+                        } catch {
+                            NSLog("Yah input statistics write failed: %@", error.localizedDescription)
+                        }
+                    }
+                    return
                 }
-                try local.recordSource(day: day, typed: typed, voice: voice)
-                if let shared = try openSharedDatabase() { _ = try migrate(local: local, into: shared) }
+                guard isSharedSyncEnabled else { return }
+                _ = withSharedSyncActivity {
+                    do {
+                        guard let shared = try openSharedDatabase() else {
+                            throw InputStatisticsError.localStorageUnavailable
+                        }
+                        defer { shared.close() }
+                        try shared.increment(day: day, typed: typed, voice: voice)
+                    } catch {
+                        NSLog("Yah input statistics write failed: %@", error.localizedDescription)
+                    }
+                }
             } catch {
                 NSLog("Yah input statistics write failed: %@", error.localizedDescription)
             }
@@ -289,33 +377,68 @@ enum InputStatisticsStore {
 
     static func load(completion: @escaping (Result<InputStatisticsSnapshot, Error>) -> Void) {
         queue.async {
-            do {
-                guard let shared = try openSharedDatabase() else {
-                    completion(.success(InputStatisticsSnapshot(days: [:], sharedStorageAvailable: false)))
-                    return
+            let resultBox = LockedBox<Result<InputStatisticsSnapshot, Error>?>(nil)
+            let ranShared = withSharedSyncActivity {
+                do {
+                    guard let shared = try openSharedDatabase() else {
+                        resultBox.set(.success(InputStatisticsSnapshot(days: [:], sharedStorageAvailable: false)))
+                        return
+                    }
+                    defer { shared.close() }
+                    if let local = try openLocalDatabase() {
+                        defer { local.close() }
+                        _ = try migrate(local: local, into: shared)
+                    }
+                    resultBox.set(.success(InputStatisticsSnapshot(
+                        days: try shared.days(),
+                        sharedStorageAvailable: true
+                    )))
+                } catch {
+                    resultBox.set(.failure(error))
                 }
-                if let local = try openLocalDatabase() {
-                    _ = try migrate(local: local, into: shared)
+            }
+            if let result = resultBox.get() {
+                completion(result)
+                return
+            }
+            if !ranShared {
+                do {
+                    if let local = try openLocalDatabase() {
+                        defer { local.close() }
+                        completion(.success(InputStatisticsSnapshot(
+                            days: try local.days(),
+                            sharedStorageAvailable: false
+                        )))
+                    } else {
+                        completion(.success(InputStatisticsSnapshot(days: [:], sharedStorageAvailable: false)))
+                    }
+                } catch {
+                    completion(.failure(error))
                 }
-                completion(.success(InputStatisticsSnapshot(
-                    days: try shared.days(),
-                    sharedStorageAvailable: true
-                )))
-            } catch {
-                completion(.failure(error))
             }
         }
     }
 
     private static func openSharedDatabase() throws -> StatisticsDatabase? {
-        guard let directory = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: group
-        ) else { return nil }
+        syncStateLock.lock()
+        let override = sharedDirectoryOverride
+        syncStateLock.unlock()
+        let directory: URL?
+        if let override {
+            try FileManager.default.createDirectory(at: override, withIntermediateDirectories: true)
+            directory = override
+        } else {
+            directory = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
+        }
+        guard let directory else { return nil }
         return try StatisticsDatabase(url: directory.appendingPathComponent("input-statistics.sqlite"), isShared: true)
     }
 
     private static func openLocalDatabase() throws -> StatisticsDatabase? {
-        guard let directory = FileManager.default.urls(
+        syncStateLock.lock()
+        let override = localDirectoryOverride
+        syncStateLock.unlock()
+        guard let directory = override ?? FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         ).first else { return nil }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -330,6 +453,88 @@ enum InputStatisticsStore {
         try local.clearPending(merged)
         return merged.count
     }
+
+    @discardableResult
+    private static func withSharedSyncActivity(_ work: @escaping @Sendable () -> Void) -> Bool {
+        guard isSharedSyncEnabled else { return false }
+        #if os(iOS)
+        let state = ExpiringActivityState()
+        ProcessInfo.processInfo.performExpiringActivity(withReason: "InputStatisticsSharedSync") { expired in
+            defer { state.finish(expired: expired) }
+            guard !expired, isSharedSyncEnabled, state.beginIfAllowed() else { return }
+            work()
+        }
+        state.wait()
+        return state.didRun
+        #else
+        work()
+        return true
+        #endif
+    }
+
+    private final class LockedBox<Value>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var storage: Value
+
+        init(_ value: Value) {
+            self.storage = value
+        }
+
+        func set(_ value: Value) {
+            lock.lock()
+            storage = value
+            lock.unlock()
+        }
+
+        func get() -> Value {
+            lock.lock()
+            defer { lock.unlock() }
+            return storage
+        }
+    }
+
+    #if os(iOS)
+    private final class ExpiringActivityState: @unchecked Sendable {
+        private let lock = NSLock()
+        private let finished = DispatchSemaphore(value: 0)
+        private var started = false
+        private var completed = false
+
+        var didRun: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return started
+        }
+
+        func beginIfAllowed() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !started, !completed else { return false }
+            started = true
+            return true
+        }
+
+        func finish(expired: Bool) {
+            lock.lock()
+            let shouldSignal: Bool
+            if expired && started {
+                // Let the in-flight non-expired execution close SQLite before signaling completion.
+                shouldSignal = false
+            } else {
+                shouldSignal = !completed
+                completed = true
+            }
+            lock.unlock()
+            if shouldSignal {
+                finished.signal()
+            }
+        }
+
+        func wait() {
+            finished.wait()
+        }
+    }
+    #endif
 }
 
 final class StatisticsDatabase {
@@ -357,7 +562,15 @@ final class StatisticsDatabase {
         }
         handle = database
         sqlite3_busy_timeout(database, 1_500)
-        try execute("PRAGMA journal_mode=WAL")
+        // Shared App Group SQLite must use DELETE journal mode to avoid -shm/-wal POSIX locks across suspension.
+        if isShared {
+            var persistWAL: Int32 = 0
+            sqlite3_file_control(database, nil, SQLITE_FCNTL_PERSIST_WAL, &persistWAL)
+            try? execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            try execute("PRAGMA journal_mode=DELETE")
+        } else {
+            try execute("PRAGMA journal_mode=WAL")
+        }
         try execute("""
             CREATE TABLE IF NOT EXISTS days (
                 day INTEGER PRIMARY KEY,
@@ -391,7 +604,13 @@ final class StatisticsDatabase {
     }
 
     deinit {
-        if let handle { sqlite3_close(handle) }
+        close()
+    }
+
+    func close() {
+        guard let handle else { return }
+        sqlite3_close(handle)
+        self.handle = nil
     }
 
     func increment(day: Int, typed: Int, voice: Int) throws {
@@ -570,6 +789,7 @@ final class StatisticsDatabase {
     }
 
     private func prepare(_ sql: String) throws -> OpaquePointer {
+        guard let handle else { throw databaseError() }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             throw databaseError()
@@ -578,6 +798,7 @@ final class StatisticsDatabase {
     }
 
     private func execute(_ sql: String) throws {
+        guard let handle else { throw databaseError() }
         var message: UnsafeMutablePointer<CChar>?
         guard sqlite3_exec(handle, sql, nil, nil, &message) == SQLITE_OK else {
             let detail = message.map { String(cString: $0) } ?? databaseError().localizedDescription

@@ -843,6 +843,8 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        InputStatisticsStore.setSharedSyncEnabled(true)
+        InputStatisticsStore.syncPendingToShared()
         CrashDiagnostics.markActive()
         isDiagnosticsActive = true
         resetTransientInteractionState()
@@ -920,6 +922,8 @@ final class KeyboardController: UIInputViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
+        InputStatisticsStore.setSharedSyncEnabled(false)
+        InputStatisticsStore.drainSharedWork()
         if isDiagnosticsActive {
             CrashDiagnostics.markInactive()
             isDiagnosticsActive = false

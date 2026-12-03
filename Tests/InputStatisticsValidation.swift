@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 
 @main
 enum InputStatisticsValidation {
@@ -231,7 +232,87 @@ enum InputStatisticsValidation {
         let edgeHeatmap = InputStatisticsHeatmap(days: [:], endingOn: heatmapToday, weeks: 21, calendar: heatmapCalendar)
         expect(edgeHeatmap.monthLabels.map(\.month) == [8, 9, 10, 11])
 
+        try validateLifecycleAndJournalModes(in: folder)
+
         print("Input statistics boundary validation passed.")
+    }
+
+    private static func validateLifecycleAndJournalModes(in root: URL) throws {
+        let localDir = root.appendingPathComponent("store-local", isDirectory: true)
+        let sharedDir = root.appendingPathComponent("store-shared", isDirectory: true)
+        try FileManager.default.createDirectory(at: localDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
+
+        let sharedDBURL = sharedDir.appendingPathComponent("input-statistics.sqlite")
+        let walDB = try StatisticsDatabase(url: sharedDBURL, isShared: false)
+        try walDB.increment(day: 20261202, typed: 1, voice: 0)
+        let walMode = try pragmaJournalMode(at: sharedDBURL)
+        expect(walMode == "wal")
+        expect(FileManager.default.fileExists(atPath: sharedDBURL.path + "-wal")
+            || FileManager.default.fileExists(atPath: sharedDBURL.path + "-shm"))
+        walDB.close()
+        walDB.close()
+
+        let convertedShared = try StatisticsDatabase(url: sharedDBURL, isShared: true)
+        let convertedMode = try pragmaJournalMode(at: sharedDBURL)
+        expect(convertedMode == "delete")
+        convertedShared.close()
+        expect(!FileManager.default.fileExists(atPath: sharedDBURL.path + "-wal"))
+        expect(!FileManager.default.fileExists(atPath: sharedDBURL.path + "-shm"))
+
+        InputStatisticsStore.configureDirectoriesForTesting(local: localDir, shared: sharedDir)
+        defer {
+            InputStatisticsStore.configureDirectoriesForTesting(local: nil, shared: nil)
+            InputStatisticsStore.setSharedSyncEnabled(true)
+        }
+
+        // With shared sync disabled, record() writes locally and skips shared DB.
+        InputStatisticsStore.setSharedSyncEnabled(false)
+        InputStatisticsStore.record("abc", as: .typed)
+        InputStatisticsStore.drainSharedWork(timeout: 2.0)
+
+        let sharedBeforeEnable = try StatisticsDatabase(url: sharedDBURL, isShared: true)
+        let beforeDays = try sharedBeforeEnable.days()
+        sharedBeforeEnable.close()
+        let today = InputStatisticsStore.dayKey()
+        expect(beforeDays[today] == nil)
+
+        let localCheck = try StatisticsDatabase(url: localDir.appendingPathComponent("input-statistics.sqlite"), isShared: false)
+        let localDays = try localCheck.days()
+        let localPending = try localCheck.pendingRecords()
+        expect(localDays[today]?.typed == 3)
+        expect(localPending.count == 1)
+        localCheck.close()
+
+        // Re-enabling shared sync and syncing migrates pending local records into shared.
+        InputStatisticsStore.setSharedSyncEnabled(true)
+        InputStatisticsStore.syncPendingToShared()
+        InputStatisticsStore.drainSharedWork(timeout: 2.0)
+
+        let sharedAfterSync = try StatisticsDatabase(url: sharedDBURL, isShared: true)
+        let afterDays = try sharedAfterSync.days()
+        expect(afterDays[today]?.typed == 3)
+        sharedAfterSync.close()
+        expect(!FileManager.default.fileExists(atPath: sharedDBURL.path + "-wal"))
+        expect(!FileManager.default.fileExists(atPath: sharedDBURL.path + "-shm"))
+    }
+
+    private static func pragmaJournalMode(at url: URL) throws -> String {
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db else {
+            if let db { sqlite3_close(db) }
+            fatalError("Failed to open SQLite DB for PRAGMA inspection")
+        }
+        defer { sqlite3_close(db) }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "PRAGMA journal_mode", -1, &stmt, nil) == SQLITE_OK, let stmt else {
+            fatalError("Failed to prepare PRAGMA journal_mode")
+        }
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt, 0) else {
+            fatalError("Failed to read PRAGMA journal_mode")
+        }
+        return String(cString: text).lowercased()
     }
 
     private static func validateStaleClear(
