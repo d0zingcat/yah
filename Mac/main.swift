@@ -1,6 +1,7 @@
 import Cocoa
 import Carbon
 import InputMethodKit
+import Sparkle
 
 if CommandLine.arguments.contains("--install") || CommandLine.arguments.contains("--uninstall") {
     let installing = CommandLine.arguments.contains("--install")
@@ -85,8 +86,35 @@ class YahController: IMKInputController {
             client.insertText(word, replacementRange: replacement)
         }
     }
+
+    // The composition test builds this controller without the updater.
+    #if canImport(Sparkle)
+    override func menu() -> NSMenu! {
+        guard let updaterController else { return super.menu() }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let checkForUpdatesItem = menu.addItem(
+            withTitle: L10n.text("检查更新…", "Check for Updates…"),
+            action: #selector(checkForUpdates(_:)),
+            keyEquivalent: ""
+        )
+        checkForUpdatesItem.target = self
+        checkForUpdatesItem.isEnabled = updaterController.updater.canCheckForUpdates
+        return menu
+    }
+
+    @objc private func checkForUpdates(_ sender: Any?) {
+        updaterController?.checkForUpdates(sender)
+    }
+    #endif
 }
 
 let app = NSApplication.shared
 let server = IMKServer(name: "YaH_Connection", bundleIdentifier: Bundle.main.bundleIdentifier!)
+let updaterController: SPUStandardUpdaterController? = {
+    guard let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
+          Data(base64Encoded: publicKey)?.count == 32 else { return nil }
+
+    return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+}()
 app.run()

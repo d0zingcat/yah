@@ -8,6 +8,36 @@
 	<string>56</string>
 	<key>objects</key>
 	<dict>
+		<key>F70000000000000000000001</key>
+		<dict>
+			<key>isa</key>
+			<string>XCRemoteSwiftPackageReference</string>
+			<key>repositoryURL</key>
+			<string>https://github.com/sparkle-project/Sparkle</string>
+			<key>requirement</key>
+			<dict>
+				<key>kind</key>
+				<string>exactVersion</string>
+				<key>version</key>
+				<string>2.10.1</string>
+			</dict>
+		</dict>
+		<key>F70000000000000000000002</key>
+		<dict>
+			<key>isa</key>
+			<string>XCSwiftPackageProductDependency</string>
+			<key>package</key>
+			<string>F70000000000000000000001</string>
+			<key>productName</key>
+			<string>Sparkle</string>
+		</dict>
+		<key>F70000000000000000000003</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>productRef</key>
+			<string>F70000000000000000000002</string>
+		</dict>
 		<key>F50000000000000000000001</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
@@ -376,10 +406,16 @@
 				<string>YES</string>
 				<key>CLANG_ENABLE_OBJC_ARC</key>
 				<string>YES</string>
-				<key>INFOPLIST_FILE</key>
-				<string>Mac/Info.plist</string>
+			<key>CURRENT_PROJECT_VERSION</key>
+			<string>1</string>
+			<key>INFOPLIST_FILE</key>
+			<string>Mac/Info.plist</string>
+			<key>LD_RUNPATH_SEARCH_PATHS</key>
+			<string>$(inherited) @executable_path/../Frameworks</string>
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>13.0</string>
+			<key>MARKETING_VERSION</key>
+			<string>0.1.0</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>$(inherited)</string>
@@ -409,10 +445,16 @@
 				<string>YES</string>
 				<key>CLANG_ENABLE_OBJC_ARC</key>
 				<string>YES</string>
-				<key>INFOPLIST_FILE</key>
-				<string>Mac/Info.plist</string>
+			<key>CURRENT_PROJECT_VERSION</key>
+			<string>1</string>
+			<key>INFOPLIST_FILE</key>
+			<string>Mac/Info.plist</string>
+			<key>LD_RUNPATH_SEARCH_PATHS</key>
+			<string>$(inherited) @executable_path/../Frameworks</string>
 				<key>MACOSX_DEPLOYMENT_TARGET</key>
 				<string>13.0</string>
+			<key>MARKETING_VERSION</key>
+			<string>0.1.0</string>
 				<key>OTHER_LDFLAGS</key>
 				<array>
 					<string>$(inherited)</string>
@@ -468,6 +510,7 @@
 			<array>
 				<string>000000000000000000000028</string>
 				<string>000000000000000000000029</string>
+				<string>F70000000000000000000002</string>
 			</array>
 			<key>productName</key>
 			<string>YaHMac</string>
@@ -962,6 +1005,7 @@
 			<key>packageReferences</key>
 			<array>
 				<string>000000000000000000000024</string>
+				<string>F70000000000000000000001</string>
 			</array>
 			<key>projectDirPath</key>
 			<string></string>
@@ -1065,6 +1109,7 @@
 			<array>
 				<string>00000000000000000000002B</string>
 				<string>00000000000000000000002C</string>
+				<string>F70000000000000000000003</string>
 			</array>
 			<key>isa</key>
 			<string>PBXFrameworksBuildPhase</string>
