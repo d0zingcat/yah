@@ -354,6 +354,15 @@
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
+		<key>18BCD298592A4FC3A342E655</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>sourcecode.swift</string>
+			<key>path</key><string>Keyboard/EnglishTyping.swift</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>18BCD298592A4FC3A342E656</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>18BCD298592A4FC3A342E655</string></dict>
 		<key>000000000000000000000005</key>
 		<dict>
 			<key>isa</key>
@@ -551,6 +560,7 @@
 			<key>files</key>
 			<array>
 				<string>00000000000000000000000E</string>
+				<string>18BCD298592A4FC3A342E656</string>
 				<string>ED97F1E10E614F9DA426D704</string>
 				<string>B8470674EAEA4A7594FFEA3A</string>
 				<string>F000000000000000000000A2</string>
@@ -911,6 +921,7 @@
 				<string>A91C78F4E6384C6DA4200001</string>
 				<string>A91C78F4E6384C6DA4200002</string>
 				<string>000000000000000000000003</string>
+				<string>18BCD298592A4FC3A342E655</string>
 				<string>C1D3B0971A764A6EA182C959</string>
 				<string>8C14EE8F15D84C2A8DFEF858</string>
 				<string>00000000000000000000007A</string>

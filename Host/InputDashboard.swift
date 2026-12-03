@@ -54,18 +54,10 @@ private struct InputDashboardBucket: Identifiable {
     var id: Int { start }
 }
 
-struct InputDashboardView<Settings: View>: View {
+struct InputDashboardView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
     let keyboardActivated: Bool
-    @Binding var showSettings: Bool
-    private let settings: Settings
-
-    init(keyboardActivated: Bool, showSettings: Binding<Bool>, @ViewBuilder settings: () -> Settings) {
-        self.keyboardActivated = keyboardActivated
-        self._showSettings = showSettings
-        self.settings = settings()
-    }
 
     @State private var snapshot = InputStatisticsSnapshot.empty
     @State private var loadError: Error?
@@ -175,9 +167,6 @@ struct InputDashboardView<Settings: View>: View {
             .background(InputDashboardPalette.background.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .navigationTitle(L10n.text("输入统计", "Input statistics"))
-            .navigationDestination(isPresented: $showSettings) {
-                settings
-            }
             .navigationDestination(isPresented: $showLevel) {
                 InputLevelView(snapshot: snapshot)
             }
@@ -203,60 +192,28 @@ struct InputDashboardView<Settings: View>: View {
     }
 
     private var keyboardStatus: some View {
-        VStack(spacing: 16) {
-            HStack(spacing: 14) {
-                ZStack {
-                    Circle()
-                        .fill(keyboardActivated ? Color.green.opacity(0.12) : InputDashboardPalette.accentBackground)
-                        .frame(width: 40, height: 40)
-                    Image(systemName: keyboardActivated ? "checkmark" : "keyboard")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(keyboardActivated ? Color.green : InputDashboardPalette.accent)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(keyboardActivated
-                         ? L10n.text("YaH 键盘已启用", "YaH Keyboard Enabled")
-                         : L10n.text("尚未检测到 YaH 键盘", "YaH Keyboard Not Detected"))
-                        .font(.system(.headline, design: .default).weight(.semibold))
-                        .foregroundStyle(.primary)
-                    Text(keyboardActivated
-                         ? L10n.text("可以开始记录你的输入", "YaH is ready to track your input")
-                         : L10n.text("请先在系统键盘设置中启用", "Enable YaH in your keyboard settings"))
-                        .font(.system(.subheadline))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 0)
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(keyboardActivated ? Color.green.opacity(0.12) : InputDashboardPalette.accentBackground)
+                    .frame(width: 40, height: 40)
+                Image(systemName: keyboardActivated ? "checkmark" : "keyboard")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(keyboardActivated ? Color.green : InputDashboardPalette.accent)
             }
-
-            Rectangle()
-                .fill(InputDashboardPalette.separator)
-                .frame(height: 1 / UIScreen.main.scale)
-
-            HStack(spacing: 12) {
-                Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(InputDashboardPalette.accent)
-                    .frame(width: 32, height: 32)
-                    .background(InputDashboardPalette.accentBackground, in: RoundedRectangle(cornerRadius: 10))
-                Text(L10n.text("输入设置", "Input Settings"))
-                    .font(.system(.body))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(keyboardActivated
+                     ? L10n.text("YaH 键盘已启用", "YaH Keyboard Enabled")
+                     : L10n.text("尚未检测到 YaH 键盘", "YaH Keyboard Not Detected"))
+                    .font(.system(.headline, design: .default).weight(.semibold))
                     .foregroundStyle(.primary)
-                Spacer()
-                Button { showSettings = true } label: {
-                    HStack(spacing: 6) {
-                        Text(L10n.text("语音与方案", "Voice & Schemes"))
-                            .foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
+                Text(keyboardActivated
+                     ? L10n.text("可以开始记录你的输入", "YaH is ready to track your input")
+                     : L10n.text("请先在系统键盘设置中启用", "Enable YaH in your keyboard settings"))
                     .font(.system(.subheadline))
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(L10n.text("打开语音和输入方案设置", "Open voice and input scheme settings"))
-                .accessibilityIdentifier("open-input-settings")
+                    .foregroundStyle(.secondary)
             }
+            Spacer(minLength: 0)
         }
         .padding(18)
         .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))

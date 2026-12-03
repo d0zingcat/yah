@@ -4,7 +4,7 @@
 
 | 模块 | 职责与入口 |
 | --- | --- |
-| iOS 主应用 | [YahApp.swift](Host/YahApp.swift) 负责键盘启用引导、设置、听写流程和结果发布。[VoiceRecorder.swift](Host/VoiceRecorder.swift) 管理麦克风、音频会话、分段录音和待机截止时间。[HostReturn.swift](Host/HostReturn.swift) 尝试从 YaH 返回支持的应用。 |
+| iOS 主应用 | [YahApp.swift](Host/YahApp.swift) 负责键盘启用引导，以及输入、听写、键盘三个原生标签页的导航；听写页负责录音流程和结果发布。[VoiceRecorder.swift](Host/VoiceRecorder.swift) 管理麦克风、音频会话、分段录音和待机截止时间。[HostReturn.swift](Host/HostReturn.swift) 尝试从 YaH 返回支持的应用。 |
 | iOS 键盘 | [Keyboard.swift](Keyboard/Keyboard.swift) 处理触点、方案切换和听写控制，经 `textDocumentProxy` 往当前输入框上屏。[CandidatePanel.swift](Keyboard/CandidatePanel.swift) 管理展开候选和字数筛选。 |
 | macOS 输入法 | [main.swift](Mac/main.swift) 用 InputMethodKit 接收物理按键，显示组字和候选，将确认的文字交给客户端。数字键选候选，空格确认首选，回车提交原始按键或完成已选片段，Page Up / Page Down 翻页。 |
 | 共享组字与词库 | [Composition.swift](Shared/Composition.swift) 管理拼音、已选片段及撤回。[RimeSession.swift](Shared/RimeSession.swift) 封装 librime 会话。[RimeData](Shared/RimeData) 提供随包预部署数据。[SchemeImporter.swift](Host/SchemeImporter.swift) 在主应用部署导入的方案，键盘读取导入结果。更新词库时按 README 的部署步骤操作。 |
@@ -57,5 +57,5 @@ Build 53–54 的 iOS 26.4+/27 真机记录显示，从键盘打开 YaH 时，�
 - **点麦克风后留在原处。** 先检查完全访问，再按提示到 YaH 手动准备。若 YaH 正在转写上一段，等它完成后再试。
 - **回到键盘后无法录第二段。** 确认所选模式、待机有效期，以及设备是否锁屏或音频被打断。若出现 CoreAudio `2003329396`，记录断开前的操作并回主应用重新准备，便于定位后台恢复音频的问题。
 - **停录后无文字。** 回到发起录音的输入框，检查键盘或主应用的错误提示；若显示服务错误，检查网络、API Key 和 HTTPS 端点，再按提示重试。
-- **收集主应用与键盘的时序。** 在 YaH「语音与方案 → 诊断 → 语音调试日志」选择 Info，复现后刷新并复制日志。需要更细的记录时选 Debug。日志默认 Warning，主应用与键盘共用 App Group 内的滚动日志。交接故障使用固定的操作、存储对象和失败原因标签，如 `decode voice-session.json: invalidData`。同一进程内，相同操作、存储对象和失败原因的普通故障在 30 秒内只报告一次。共享容器不可访问时，每个进程只向 OSLog 的 `VoiceHandoff` 类别写入一次 Info 级 `containerUnavailable`。
+- **收集主应用与键盘的时序。** 在 YaH「听写 → 诊断 → 语音调试日志」选择 Info，复现后刷新并复制日志。需要更细的记录时选 Debug。日志默认 Warning，主应用与键盘共用 App Group 内的滚动日志。交接故障使用固定的操作、存储对象和失败原因标签，如 `decode voice-session.json: invalidData`。同一进程内，相同操作、存储对象和失败原因的普通故障在 30 秒内只报告一次。共享容器不可访问时，每个进程只向 OSLog 的 `VoiceHandoff` 类别写入一次 Info 级 `containerUnavailable`。
 - **日志为空或清空后仍有内容。** 跨进程日志锁持续争用 25 毫秒后，本次诊断日志写入或清空可被跳过，读取也可能显示为空。稍后刷新或再次清空。

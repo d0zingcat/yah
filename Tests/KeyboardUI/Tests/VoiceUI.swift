@@ -69,11 +69,11 @@ final class VoiceUI: KeyboardUITest {
             skipOnboarding.tap()
         } else if finishOnboarding.exists {
             finishOnboarding.tap()
-        } else {
-            let settings = app.buttons["open-input-settings"]
-            XCTAssertTrue(settings.waitForExistence(timeout: 4), app.debugDescription)
-            settings.tap()
         }
+
+        let dictation = localizedElement(app.tabBars.buttons, "听写", "Dictation")
+        XCTAssertTrue(dictation.waitForExistence(timeout: 4), app.debugDescription)
+        dictation.tap()
         XCTAssertTrue(start.waitForExistence(timeout: 4), app.debugDescription)
     }
 }
