@@ -209,6 +209,24 @@
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
+		<key>C1D3B0971A764A6EA182C959</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>sourcecode.swift</string>
+			<key>path</key><string>Keyboard/KeyboardVoiceFeedback.swift</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>ED97F1E10E614F9DA426D704</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>C1D3B0971A764A6EA182C959</string></dict>
+		<key>8C14EE8F15D84C2A8DFEF858</key>
+		<dict>
+			<key>isa</key><string>PBXFileReference</string>
+			<key>lastKnownFileType</key><string>sourcecode.swift</string>
+			<key>path</key><string>Keyboard/KeyboardVoiceRefresh.swift</string>
+			<key>sourceTree</key><string>&lt;group&gt;</string>
+		</dict>
+		<key>B8470674EAEA4A7594FFEA3A</key>
+		<dict><key>isa</key><string>PBXBuildFile</string><key>fileRef</key><string>8C14EE8F15D84C2A8DFEF858</string></dict>
 		<key>F40000000000000000000001</key>
 		<dict>
 			<key>isa</key><string>PBXFileReference</string>
@@ -533,6 +551,8 @@
 			<key>files</key>
 			<array>
 				<string>00000000000000000000000E</string>
+				<string>ED97F1E10E614F9DA426D704</string>
+				<string>B8470674EAEA4A7594FFEA3A</string>
 				<string>F000000000000000000000A2</string>
 				<string>00000000000000000000000F</string>
 				<string>F100000000000000000000C3</string>
@@ -891,6 +911,8 @@
 				<string>A91C78F4E6384C6DA4200001</string>
 				<string>A91C78F4E6384C6DA4200002</string>
 				<string>000000000000000000000003</string>
+				<string>C1D3B0971A764A6EA182C959</string>
+				<string>8C14EE8F15D84C2A8DFEF858</string>
 				<string>00000000000000000000007A</string>
 				<string>F000000000000000000000A1</string>
 				<string>000000000000000000000004</string>

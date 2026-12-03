@@ -77,9 +77,13 @@ final class Typing: KeyboardUITest {
         let candidate = candidateButton("你")
         XCTAssertTrue(candidate.waitForExistence(timeout: 3), host.debugDescription)
         XCTAssertFalse(keyboardButton("分词").exists)
-        XCTAssertLessThanOrEqual(candidate.frame.minX, host.buttons["q"].frame.minX + 6)
-        XCTAssertGreaterThanOrEqual(candidate.frame.height, 28)
-        XCTAssertLessThanOrEqual(candidate.frame.height, 36)
+        // The candidate starts at the combined four-point toolbar and header margins.
+        XCTAssertEqual(candidate.frame.minX - host.buttons["q"].frame.minX, 8, accuracy: 1)
+        let spelling = host.staticTexts["ni"]
+        XCTAssertTrue(spelling.exists)
+        // The standard toolbar reserves 54 points for spelling and candidates.
+        XCTAssertGreaterThanOrEqual(candidate.frame.height, 36)
+        XCTAssertEqual(candidate.frame.height + spelling.frame.height, 54, accuracy: 1)
         candidate.tap()
 
         chooseScheme("九宫格")

@@ -21,20 +21,56 @@ final class Composition {
     var spelling: String { session?.input ?? literal }
     var displaySpelling: String { session?.selectedPreedit ?? spelling }
     var hasSelectedSegment: Bool { session?.selectedPreedit != nil }
-    var hasNativeCandidates: Bool { session?.choices.isEmpty == false }
+    var hasNativeCandidates: Bool { session?.hasCandidates == true }
     private var doublePinyin: Bool { schema == "yah_xiaohe" || schema == "yah_ziranma" }
 
-    var candidates: [String] {
-        let choices = session?.choices ?? []
+    struct Presentation {
+        let spelling: String
+        let candidates: [String]
+        let following: [(index: Int, word: String)]
+    }
+
+    private struct CandidateState {
+        let page: YahRimeSession.CandidatePage?
+        let raw: String
+        let mixed: (word: String, index: Int)?
+
+        var choices: [String] { page?.choices ?? [] }
+        var spelling: String { page?.selectedPreedit ?? raw }
+        var mixedIndex: Int? { mixed.map { min($0.index, max(choices.count, 1)) } }
+        var displayedCount: Int {
+            let nativeCount = choices.isEmpty && !raw.isEmpty ? 1 : choices.count
+            return nativeCount + (mixed == nil ? 0 : 1)
+        }
+    }
+
+    private func candidateState() -> CandidateState {
         let input = spelling
-        var output = choices.isEmpty && !input.isEmpty ? [displaySpelling] : choices
-        if let promotion, promotion.choices == choices {
+        let canMix = offersEnglishMix && !isCommunityInput && (schema == "rime_ice" || doublePinyin) &&
+            (5...48).contains(input.utf8.count)
+        let page = session?.candidatePage(checkingCompletion: canMix && mixedSearch?.input != input)
+        let mixed = canMix ? mixedCandidate(for: input, page: page) : nil
+        return CandidateState(page: page, raw: input, mixed: mixed)
+    }
+
+    var candidates: [String] { presentation().candidates }
+
+    func presentation(followingLimit: Int = 0) -> Presentation {
+        let state = candidateState()
+        var output = state.choices.isEmpty && !state.raw.isEmpty ? [state.spelling] : state.choices
+        if let promotion, promotion.choices == state.choices {
             output.insert(output.remove(at: promotion.index), at: 0)
         }
-        if let mixed = mixedCandidate(for: input, choices: choices) {
-            output.insert(mixed.word, at: min(mixed.index, output.count))
+        if let mixed = state.mixed, let index = state.mixedIndex {
+            output.insert(mixed.word, at: index)
         }
-        return output
+        var following: [(index: Int, word: String)] = []
+        if followingLimit > 0, let start = state.page?.followingStart {
+            following = nativeChoices(startingAt: start, limit: followingLimit).enumerated().map {
+                (start + $0.offset, $0.element)
+            }
+        }
+        return Presentation(spelling: state.spelling, candidates: output, following: following)
     }
 
     func useSchema(_ name: String) -> Bool {
@@ -59,11 +95,11 @@ final class Composition {
         chineseSegments.removeAll(keepingCapacity: true)
     }
 
-    private func mixedCandidate(for raw: String, choices: [String]) -> (word: String, index: Int)? {
-        guard offersEnglishMix, !isCommunityInput, schema == "rime_ice" || doublePinyin, raw.utf8.count >= 5, raw.utf8.count <= 48,
-              !canPage(backward: true), session?.selectedPreedit == nil else { return nil }
+    private func mixedCandidate(for raw: String, page: YahRimeSession.CandidatePage?) -> (word: String, index: Int)? {
+        guard page?.canPageBackward != true, page?.selectedPreedit == nil else { return nil }
+        let choices = page?.choices ?? []
         if mixedSearch?.input != raw {
-            let whole = session?.firstCompleteCandidate
+            let whole = page?.firstCandidateIsComplete == true ? choices.first : nil
             let canMix = whole.map { word in
                 // Preserve complete English and correctly spelled native Chinese candidates.
                 !word.utf8.allSatisfy { $0 < 128 } && !(schema == "rime_ice" && EnglishMix.isPinyin(raw, characters: word.count))
@@ -90,7 +126,7 @@ final class Composition {
     func firstContextMatch(_ code: String) -> String? {
         guard let probe = probeSession(), probe.replaceInput(code) else { return nil }
         defer { probe.reset() }
-        return probe.choices.first
+        return probe.firstCandidate
     }
 
     func updateContextualOrder(_ rank: ((String, [String]) -> Int?)?) {
@@ -101,12 +137,12 @@ final class Composition {
         guard (2...12).contains(raw.utf8.count),
               raw.utf8.allSatisfy({ (97...122).contains($0) }),
               EnglishMix.isPinyin(raw, characters: 2),
-              !canPage(backward: true), session.selectedPreedit == nil else { return }
-        let choices = session.choices
+              let page = session.candidatePage(checkingCompletion: true),
+              !page.canPageBackward, page.selectedPreedit == nil, page.firstCandidateIsComplete else { return }
+        let choices = page.choices
         guard let first = choices.first, first.count == 2,
               first.unicodeScalars.allSatisfy({ $0.properties.isIdeographic }),
               choices.dropFirst().contains(where: { $0.count == 2 }),
-              session.firstCompleteCandidate == first,
               let index = rank(raw, Array(choices.prefix(4))), index > 0, choices.indices.contains(index)
         else { return }
         promotion = (index, choices)
@@ -144,10 +180,6 @@ final class Composition {
         else { literal.append(letter) }
     }
 
-    func canPage(backward: Bool) -> Bool {
-        session?.canPageBackward(backward) ?? false
-    }
-
     func page(backward: Bool) {
         promotion = nil
         session?.pageBackward(backward)
@@ -170,14 +202,6 @@ final class Composition {
         session?.candidateTexts(startingAt: start, limit: limit) ?? []
     }
 
-    func followingChoices(limit: Int) -> [(index: Int, word: String)] {
-        guard let session, session.canPageBackward(false) else { return [] }
-        let start = session.choices.count
-        return session.candidateTexts(startingAt: start, limit: limit).enumerated().map {
-            (start + $0.offset, $0.element)
-        }
-    }
-
     private func engineIndex(for displayed: Int) -> Int {
         guard let promotion, displayed >= 0, displayed <= promotion.index else { return displayed }
         return displayed == 0 ? promotion.index : displayed - 1
@@ -185,15 +209,14 @@ final class Composition {
 
     func expandedChoices(startingAt start: Int, limit: Int) -> [String] {
         guard start >= 0, limit > 0 else { return [] }
-        let choices = session?.choices ?? []
-        let mixed = mixedCandidate(for: spelling, choices: choices)
-        let insertion = mixed.map { min($0.index, max(choices.count, 1)) }
+        let state = candidateState()
+        let insertion = state.mixedIndex
         let includesMixed = insertion.map { $0 >= start && $0 - start < limit } ?? false
         let nativeStart = start - ((insertion.map { start > $0 } ?? false) ? 1 : 0)
         let nativeLimit = limit - (includesMixed ? 1 : 0)
         let native: [String]
-        if choices.isEmpty, mixed != nil {
-            native = nativeStart == 0 && nativeLimit > 0 ? [displaySpelling] : []
+        if state.choices.isEmpty, state.mixed != nil {
+            native = nativeStart == 0 && nativeLimit > 0 ? [state.spelling] : []
         } else {
             native = nativeChoices(startingAt: nativeStart, limit: nativeLimit)
         }
@@ -202,18 +225,17 @@ final class Composition {
             guard let promotion, displayed <= promotion.index else { return text }
             return promotion.choices[engineIndex(for: displayed)]
         }
-        if includesMixed, let mixed, let insertion, insertion - start <= result.count {
+        if includesMixed, let mixed = state.mixed, let insertion, insertion - start <= result.count {
             result.insert(mixed.word, at: insertion - start)
         }
         return result
     }
 
     func selectExpanded(at index: Int) -> String? {
-        let choices = session?.choices ?? []
+        let state = candidateState()
         var native = index
-        if let mixed = mixedCandidate(for: spelling, choices: choices) {
-            if choices.isEmpty { return select(index) }
-            let insertion = min(mixed.index, max(choices.count, 1))
+        if let mixed = state.mixed, let insertion = state.mixedIndex {
+            if state.choices.isEmpty { return selectCandidate(index, state: state).commit }
             if index == insertion {
                 clear()
                 return mixed.word
@@ -229,25 +251,30 @@ final class Composition {
     }
 
     func select(_ index: Int) -> String? {
-        guard candidates.indices.contains(index) else { return nil }
-        let choices = session?.choices ?? []
+        selectCandidate(index).commit
+    }
+
+    func selectCandidate(_ index: Int) -> (handled: Bool, commit: String?) {
+        selectCandidate(index, state: candidateState())
+    }
+
+    private func selectCandidate(_ index: Int, state: CandidateState) -> (handled: Bool, commit: String?) {
+        guard (0..<state.displayedCount).contains(index) else { return (false, nil) }
         var native = index
-        if let mixed = mixedCandidate(for: spelling, choices: choices) {
-            let inserted = min(mixed.index, max(choices.count, 1))
+        if let mixed = state.mixed, let inserted = state.mixedIndex {
             if index == inserted {
                 clear()
-                return mixed.word
+                return (true, mixed.word)
             }
             if index > inserted { native -= 1 }
         }
         native = engineIndex(for: native)
         invalidateMixed()
-        if let session, !choices.isEmpty {
-            return session.choose(native)
+        if let session, !state.choices.isEmpty {
+            return (true, session.choose(native))
         }
-        let text = displaySpelling
         clear()
-        return text
+        return (true, state.spelling)
     }
 }
 

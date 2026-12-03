@@ -49,7 +49,7 @@ YaH 会在后台检查并下载更新，在输入法退出时安装。切换至 
 
 从源码安装 macOS 输入法时，在仓库根目录运行 `Tools/install-mac.sh`，将 YaH 安装到当前用户的输入法目录。
 
-- [设计与设备验收手册](DESIGN-AND-EXECUTION.md)
+- [系统架构与设备验收](DESIGN-AND-EXECUTION.md)
 - [iOS 键盘回归测试](Tests/KeyboardUI/README.md)
 - [TestFlight 发布流程](TESTFLIGHT.md)
 - [macOS 发布流程](docs/macos-release.md)

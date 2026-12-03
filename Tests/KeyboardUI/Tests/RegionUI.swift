@@ -22,11 +22,7 @@ final class RegionUI: KeyboardUITest {
         host.terminate()
         host.launch()
         field.tap()
-        tap("keyboard-settings-toggle")
-        let form = host.buttons.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@",
-                                                    "香港繁体", "Traditional (Hong Kong)")).firstMatch
-        XCTAssertTrue(form.waitForExistence(timeout: 3))
-        tap("keyboard-settings-toggle")
+        XCTAssertTrue(host.buttons["w"].waitForExistence(timeout: 3))
         expected = ""
         type("weisheng", "衞生")
         chooseOutputForm("简体")
