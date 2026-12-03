@@ -110,6 +110,14 @@ class YahController: IMKInputController {
 }
 
 let app = NSApplication.shared
+CrashDiagnostics.install(process: .mac)
+let terminationObserver = NotificationCenter.default.addObserver(
+    forName: NSApplication.willTerminateNotification,
+    object: app,
+    queue: nil
+) { _ in
+    CrashDiagnostics.markInactive()
+}
 let server = IMKServer(name: "YaH_Connection", bundleIdentifier: Bundle.main.bundleIdentifier!)
 let updaterController: SPUStandardUpdaterController? = {
     guard let publicKey = Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") as? String,
@@ -117,4 +125,7 @@ let updaterController: SPUStandardUpdaterController? = {
 
     return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 }()
-app.run()
+withExtendedLifetime(terminationObserver) {
+    app.run()
+}
+CrashDiagnostics.markInactive()
