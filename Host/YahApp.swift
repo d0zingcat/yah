@@ -739,17 +739,13 @@ private struct VoiceSetupView: View {
             return
         }
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        if autoReturnToHostApp, HostReturn.shared.canAttemptReturn(hint: hint) {
+        if autoReturnToHostApp {
             handoffOverlay = .returning(launchID: launchID, expires: expires)
             returnTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard !Task.isCancelled else { return }
                 let outcome = await HostReturn.shared.returnToHost(hint: hint)
-                if outcome == .opened {
-                    VoiceDebugLog.info("Host", "returnToHost hint=\(hint ?? "nil") outcome=opened")
-                } else {
-                    VoiceDebugLog.warning("Host", "returnToHost hint=\(hint ?? "nil") outcome=\(outcome)")
-                }
+                VoiceDebugLog.info("Host", "returnToHost hint=\(hint ?? "nil") outcome=\(outcome)")
                 guard !Task.isCancelled else { return }
                 if outcome != .opened {
                     withAnimation(.easeInOut(duration: 0.2)) {
