@@ -1,6 +1,11 @@
 # 更新日志
 
-记录 YaH iOS 的 TestFlight 构建，日期按 UTC+8 计算。版本号后括号内为构建号。Build 1–25 使用旧应用 `local.yah.ios`，Build 26 起使用 `dev.d0zingcat.yah`。
+记录 YaH 的 macOS 版本和 iOS TestFlight 构建，日期按 UTC+8 计算。iOS 版本号后括号内为构建号。Build 1–25 使用旧应用 `local.yah.ios`，Build 26 起使用 `dev.d0zingcat.yah`。
+
+## macOS 待发布
+
+- 可从 GitHub Releases 下载 `.pkg`，为当前用户安装 YaH 输入法。
+- YaH 会在后台检查并下载更新，在输入法退出时安装。启用 YaH 输入源后，也可以在输入法菜单中手动检查。
 
 ## Unreleased
 

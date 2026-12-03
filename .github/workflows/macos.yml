@@ -1,0 +1,122 @@
+name: macOS
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['macos-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build and verify macOS installer
+    if: github.ref_type != 'tag'
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build universal app and inspect installer payload
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/yah-macos-ci.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          xcodebuild -project YaH.xcodeproj -scheme YaHMac -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath "$work/DerivedData" \
+            -disableAutomaticPackageResolution ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- build
+          app="$work/DerivedData/Build/Products/Release/YaHMac.app"
+          lipo "$app/Contents/MacOS/YaHMac" -verify_arch arm64 x86_64
+          lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch arm64 x86_64
+          Tools/package-mac.sh "$app" "$work/YaH-macOS.pkg"
+          [[ $(installer -dominfo -pkg "$work/YaH-macOS.pkg") == CurrentUserHomeDirectory ]]
+          pkgutil --expand-full "$work/YaH-macOS.pkg" "$work/expanded"
+          payload="$work/expanded/YaHMac-component.pkg/Payload/YaHMac.app"
+          cmp "$app/Contents/MacOS/YaHMac" "$payload/Contents/MacOS/YaHMac"
+          codesign --verify --deep --strict "$payload"
+          bash Tests/MacComposition/run.sh "$work/DerivedData/SourcePackages" "$app/Contents/Resources/RimeData"
+
+  release:
+    name: Publish signed macOS release
+    if: github.ref_type == 'tag' && github.repository == 'd0zingcat/yah'
+    runs-on: macos-26
+    timeout-minutes: 70
+    concurrency:
+      group: macos-release
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the release tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main || {
+            echo 'Tag must point to a commit on main' >&2
+            exit 1
+          }
+          tag="$GITHUB_REF_NAME"
+          published=$(gh release list --limit 100 --exclude-drafts --exclude-pre-releases --json tagName)
+          MACOS_PUBLISHED="$published" python3 - "$tag" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          def version(tag):
+              match = re.fullmatch(r'macos-v(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)', tag)
+              return tuple(map(int, match.groups())) if match else None
+
+          candidate = version(sys.argv[1])
+          if candidate is None:
+              sys.exit('Tag must be a stable macos-vX.Y.Z version')
+          for release in json.loads(os.environ['MACOS_PUBLISHED']):
+              existing = version(release['tagName'])
+              if existing is not None and candidate <= existing:
+                  sys.exit(f"Tag {sys.argv[1]} must be newer than {release['tagName']}")
+          PY
+
+      - name: Build, sign and notarize release assets
+        env:
+          YAH_MAC_SIGNING_P12_BASE64: ${{ secrets.YAH_MAC_SIGNING_P12_BASE64 }}
+          YAH_MAC_SIGNING_P12_PASSWORD: ${{ secrets.YAH_MAC_SIGNING_P12_PASSWORD }}
+          YAH_MAC_NOTARY_KEY_BASE64: ${{ secrets.YAH_MAC_NOTARY_KEY_BASE64 }}
+          YAH_MAC_NOTARY_KEY_ID: ${{ secrets.YAH_MAC_NOTARY_KEY_ID }}
+          YAH_MAC_NOTARY_ISSUER_ID: ${{ secrets.YAH_MAC_NOTARY_ISSUER_ID }}
+          YAH_SPARKLE_PRIVATE_KEY: ${{ secrets.YAH_SPARKLE_PRIVATE_KEY }}
+          YAH_SPARKLE_PUBLIC_KEY: ${{ vars.YAH_SPARKLE_PUBLIC_KEY }}
+        run: Tools/release-mac.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/yah-macos-release"
+
+      - name: Publish the installer, update archive and feed together
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          release_dir="$RUNNER_TEMP/yah-macos-release"
+          if draft=$(gh release view "$tag" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [[ "$draft" != true ]]; then
+              echo "Release $tag has already been published" >&2
+              exit 1
+            fi
+          else
+            gh release create "$tag" --verify-tag --draft --generate-notes \
+              --title "YaH macOS ${tag#macos-v}"
+          fi
+          gh release upload "$tag" --clobber \
+            "$release_dir/YaH-macOS.pkg" "$release_dir/YaH-macOS.zip" "$release_dir/appcast.xml"
+          gh release edit "$tag" --draft=false --latest --verify-tag
+
+      - name: Clean up release assets
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/yah-macos-release"
