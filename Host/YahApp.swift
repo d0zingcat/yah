@@ -481,6 +481,8 @@ private struct VoiceSetupView: View {
     @State private var requestedRecovery: UUID?
     @State private var pendingSpeech: PendingSpeech?
     @State private var startTask: Task<Void, Never>?
+    @State private var startingKeyboardRecordingID: UUID?
+    @State private var enablingStandbyLaunchID: UUID?
     @State private var saveSucceeded = false
     private enum SaveState { case idle, saving, saved }
     private struct SaveToast {
@@ -587,8 +589,7 @@ private struct VoiceSetupView: View {
             let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             VoiceDebugLog.warning("Host", "AVAudioSession.interruption type=\(String(describing: typeRaw))")
             if typeRaw == AVAudioSession.InterruptionType.began.rawValue {
-                endStandby()
-                recorder.fail()
+                handleAudioInterruption()
             }
         }
         .task {
@@ -833,9 +834,14 @@ private struct VoiceSetupView: View {
         }
         guard phase == .idle, !enablingStandby else { return }
         enablingStandby = true
+        enablingStandbyLaunchID = launchID
         if let launchID { handoffOverlay = .arming(launchID) }
         enableTask = Task {
-            defer { enablingStandby = false; enableTask = nil }
+            defer {
+                enablingStandby = false
+                enablingStandbyLaunchID = nil
+                enableTask = nil
+            }
             do {
                 // Single-use mode allows time to return to the keyboard, then ends after the first segment.
                 let preparationMinutes = standbyMinutes == 0 ? 10 : standbyMinutes
@@ -931,6 +937,43 @@ private struct VoiceSetupView: View {
         VoiceHandoff.clearArmedStart()
         recorder.disableStandby()
         standby.finish()
+    }
+
+    private func handleAudioInterruption() {
+        let interruptedRecording = phase == .requestingPermission || phase == .recording
+        let interruptedPreparation = enablingStandby && enableTask?.isCancelled == false
+        let message = StatusMessage(
+            "录音被系统中断，本段未保存。中断结束后，点麦克风重新开始。",
+            "Recording was interrupted and wasn’t saved. Tap the microphone to start again after the interruption ends."
+        )
+
+        enableTask?.cancel()
+        dismissStandbyReturn()
+
+        if interruptedRecording {
+            startTask?.cancel()
+            startTask = nil
+            recorder.didFinish = nil
+            recorder.didCancelFromKeyboard = nil
+            if let id = recorder.keyboardSessionID ?? startingKeyboardRecordingID {
+                VoiceHandoff.publishFailure(message.render(), for: id)
+            }
+            startingKeyboardRecordingID = nil
+        } else if interruptedPreparation, let id = enablingStandbyLaunchID {
+            VoiceHandoff.publishFailure(message.render(), for: id)
+        }
+
+        // Withdraw the standby and any unclaimed start before releasing the audio session.
+        standby.finish(startFailure: phase == .idle ? message.render() : nil)
+        VoiceHandoff.clearArmedStart()
+        recorder.discardInterruptedCapture()
+
+        if interruptedRecording {
+            recorder.disconnectKeyboard()
+            draft = ""
+            phase = .idle
+        }
+        if interruptedRecording || interruptedPreparation { show(message, succeeded: false) }
     }
 
     private func refreshStandbyDeadline() {
@@ -1052,7 +1095,14 @@ private struct VoiceSetupView: View {
                     reportFailure(.init(error))
                 }
             }
+            startingKeyboardRecordingID = requestedID
             startTask = Task {
+                defer {
+                    if !Task.isCancelled {
+                        startingKeyboardRecordingID = nil
+                        startTask = nil
+                    }
+                }
                 do {
                     if requestedID != nil, recorder.standbyDeadline == nil { throw CancellationError() }
                     try await recorder.start()
@@ -1108,6 +1158,8 @@ private struct VoiceSetupView: View {
     private func cancelRecordingFromKeyboard() {
         guard phase == .requestingPermission || phase == .recording else { return }
         startTask?.cancel()
+        startTask = nil
+        startingKeyboardRecordingID = nil
         recorder.didFinish = nil
         recorder.didCancelFromKeyboard = nil
         if let id = recorder.keyboardSessionID { VoiceHandoff.clearStart(id) }
@@ -1121,6 +1173,8 @@ private struct VoiceSetupView: View {
     private func cancelRecording() {
         guard phase == .requestingPermission || phase == .recording else { return }
         startTask?.cancel()
+        startTask = nil
+        startingKeyboardRecordingID = nil
         recorder.didFinish = nil
         recorder.didCancelFromKeyboard = nil
         if let id = recorder.keyboardSessionID {
@@ -1346,12 +1400,12 @@ private final class StandbyControl: ObservableObject {
         try VoiceHandoff.publishStandby(current, notify: true)
     }
 
-    func finish() {
+    func finish(startFailure: String? = nil) {
         heartbeat?.invalidate()
         heartbeat = nil
         if let token { notify_cancel(token) }
         token = nil
-        if let session { VoiceHandoff.finishStandby(session) }
+        if let session { VoiceHandoff.finishStandby(session, startFailure: startFailure) }
         session = nil
         expires = nil
         lastStart = nil

@@ -223,9 +223,12 @@ extension VoiceHandoff {
         }
     }
 
-    static func finishStandby(_ session: Standby) {
+    static func finishStandby(_ session: Standby, startFailure: String? = nil) {
         let removed = (try? Store.withControlLock { () -> Bool in
             guard Store.read(Standby.self, .standby)?.id == session.id else { return false }
+            if let startFailure, let id = pendingStart(in: session), failure(for: id) == nil {
+                writeFailure(startFailure, for: id)
+            }
             for artifact in [Store.Artifact.standby, .start, .end, .retry, .armed] {
                 try? Store.remove(artifact)
             }
@@ -307,9 +310,14 @@ extension VoiceHandoff {
     }
 
     static func publishFailure(_ message: String, for id: UUID) {
-        let written = (try? Store.write(Failure(id: id, message: message, expires: Date().addingTimeInterval(30)), .failure)) != nil
+        writeFailure(message, for: id)
         notifyStateChanged()
-        if written { Store.transition(.recordingFailurePublished, level: .warning) }
+    }
+
+    private static func writeFailure(_ message: String, for id: UUID) {
+        if (try? Store.write(Failure(id: id, message: message, expires: Date().addingTimeInterval(30)), .failure)) != nil {
+            Store.transition(.recordingFailurePublished, level: .warning)
+        }
     }
 
     static func failure(for id: UUID) -> String? {

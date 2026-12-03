@@ -611,6 +611,16 @@ final class VoiceRecorder: NSObject {
         endStandby(keeping: false)
     }
 
+    func discardInterruptedCapture() {
+        pendingStart = nil
+        if standbyToken != nil {
+            disableStandby()
+        } else {
+            pendingStandby = nil
+            cancel()
+        }
+    }
+
     @discardableResult
     func extendStandby(duration: TimeInterval = 10 * 60) -> Date? {
         guard let token = standbyToken, let deadline = standbyDeadline, deadline > Date() else { return nil }
