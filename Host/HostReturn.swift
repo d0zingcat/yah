@@ -111,6 +111,7 @@ final class HostReturn {
 
     private func findSystemNavigationAction() -> NSObject? {
         let ivarName = ["_system", "Navigation", "Action"].joined()
+        let actionClassName = ["UISystem", "Navigation", "Action"].joined()
         let app = UIApplication.shared
         if let ivar = class_getInstanceVariable(type(of: app), ivarName),
            let action = object_getIvar(app, ivar) as? NSObject {
@@ -121,6 +122,52 @@ final class HostReturn {
                let action = object_getIvar(scene, ivar) as? NSObject {
                 return action
             }
+            if let found = findObject(ofClassName: actionClassName, insideScene: scene) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    private func findObject(ofClassName targetClassName: String, insideScene scene: UIScene) -> NSObject? {
+        for containerIvarName in ["_flattenedBSActionResponders", "_registeredComponents"] {
+            guard let ivar = class_getInstanceVariable(type(of: scene), containerIvarName),
+                  let container = object_getIvar(scene, ivar) else { continue }
+            let objects: [NSObject]
+            if let arr = container as? [NSObject] {
+                objects = arr
+            } else if let dict = container as? [AnyHashable: NSObject] {
+                objects = Array(dict.values)
+            } else {
+                continue
+            }
+            for obj in objects {
+                if let hit = findIvarValue(ofClassName: targetClassName, on: obj) {
+                    VoiceDebugLog.info("Host", "found \(targetClassName) on \(type(of: obj)) via \(containerIvarName)")
+                    return hit
+                }
+            }
+        }
+        return nil
+    }
+
+    private func findIvarValue(ofClassName targetClassName: String, on object: NSObject) -> NSObject? {
+        var cls: AnyClass? = type(of: object)
+        while let current = cls, current != NSObject.self {
+            var count: UInt32 = 0
+            if let ivars = class_copyIvarList(current, &count) {
+                defer { free(ivars) }
+                for i in 0..<Int(count) {
+                    let ivar = ivars[i]
+                    let typeEnc = ivar_getTypeEncoding(ivar).map { String(cString: $0) } ?? ""
+                    guard typeEnc.hasPrefix("@"),
+                          let val = object_getIvar(object, ivar) as? NSObject else { continue }
+                    if NSStringFromClass(type(of: val)) == targetClassName {
+                        return val
+                    }
+                }
+            }
+            cls = class_getSuperclass(current)
         }
         return nil
     }
