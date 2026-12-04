@@ -23,6 +23,7 @@ final class Composition {
     var hasSelectedSegment: Bool { session?.selectedPreedit != nil }
     var hasNativeCandidates: Bool { session?.hasCandidates == true }
     private var doublePinyin: Bool { schema == "yah_xiaohe" || schema == "yah_ziranma" }
+    private var isFullPinyin: Bool { schema == "rime_ice" || schema == "yah_pinyin_correction" }
 
     struct Presentation {
         let spelling: String
@@ -46,7 +47,7 @@ final class Composition {
 
     private func candidateState() -> CandidateState {
         let input = spelling
-        let canMix = offersEnglishMix && !isCommunityInput && (schema == "rime_ice" || doublePinyin) &&
+        let canMix = offersEnglishMix && !isCommunityInput && (isFullPinyin || doublePinyin) &&
             (5...48).contains(input.utf8.count)
         let page = session?.candidatePage(checkingCompletion: canMix && mixedSearch?.input != input)
         let mixed = canMix ? mixedCandidate(for: input, page: page) : nil
@@ -102,7 +103,7 @@ final class Composition {
             let whole = page?.firstCandidateIsComplete == true ? choices.first : nil
             let canMix = whole.map { word in
                 // Preserve complete English and correctly spelled native Chinese candidates.
-                !word.utf8.allSatisfy { $0 < 128 } && !(schema == "rime_ice" && EnglishMix.isPinyin(raw, characters: word.count))
+                !word.utf8.allSatisfy { $0 < 128 } && !(isFullPinyin && EnglishMix.isPinyin(raw, characters: word.count))
             } ?? true
             let hit = canMix ? EnglishMix.shared.suggestion(raw, doublePinyin: doublePinyin, translate: chinese) : nil
             // Preserve a complete native interpretation (e.g. abbreviated pinyin) as the default.
@@ -131,7 +132,7 @@ final class Composition {
 
     func updateContextualOrder(_ rank: ((String, [String]) -> Int?)?) {
         promotion = nil
-        guard let rank, schema == "rime_ice", outputForm == .simplified, !isCommunityInput,
+        guard let rank, isFullPinyin, outputForm == .simplified, !isCommunityInput,
               let session else { return }
         let raw = spelling
         guard (2...12).contains(raw.utf8.count),

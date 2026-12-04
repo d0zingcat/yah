@@ -14,7 +14,7 @@ final class KeyboardController: UIInputViewController {
     private var edgeTouches: [EdgeTouch] = []
     private var letterKeys: [LetterButton] = []
     private let keyPreview = KeyPressPreview()
-    private var correctionScheme: Scheme?
+    private var correctionSchemaID: String?
     private var correctionCache: [String: String] = [:]
     private var correctionForm: RimeOutputForm?
 
@@ -335,9 +335,23 @@ final class KeyboardController: UIInputViewController {
             }
         }
     }
+    private static let appGroupSuite = "group.local.yah.voice"
+    private static let pinyinTypoCorrectionKey = "pinyinTypoCorrection"
+    private var activeRimeSchemaID: String?
     private var communityLibrary: CommunitySchemes?
     private var communityID: String?
     private var scheme = Scheme.full
+
+    private var isPinyinTypoCorrectionEnabled: Bool {
+        UserDefaults(suiteName: Self.appGroupSuite)?.bool(forKey: Self.pinyinTypoCorrectionKey) ?? false
+    }
+
+    private func effectiveRimeSchemaID(for scheme: Scheme) -> String {
+        if scheme == .full, isPinyinTypoCorrectionEnabled {
+            return "yah_pinyin_correction"
+        }
+        return scheme.rawValue
+    }
     private var schemeTitle: String {
         communityLibrary?.schemes.first(where: { $0.id == communityID })?.name ?? scheme.title
     }
@@ -384,11 +398,17 @@ final class KeyboardController: UIInputViewController {
         isDiagnosticsActive = true
         VoiceDelivery.prune()
         if UserDefaults.standard.bool(forKey: Self.contextPreference) { enableContextualRanking() }
-        let sharedScheme = UserDefaults(suiteName: "group.local.yah.voice")?.string(forKey: "scheme")
-        if let saved = sharedScheme ?? UserDefaults.standard.string(forKey: "scheme"),
-           let choice = Scheme(rawValue: saved),
-           composition.useSchema(saved) { scheme = choice }
-        VoiceDebugLog.info("KB", "viewDidLoad scheme=\(scheme.rawValue) fullAccess=\(hasFullAccess)")
+        let sharedScheme = UserDefaults(suiteName: Self.appGroupSuite)?.string(forKey: "scheme")
+        let initialScheme = (sharedScheme ?? UserDefaults.standard.string(forKey: "scheme"))
+            .flatMap(Scheme.init(rawValue:)) ?? .full
+        let initialSchemaID = effectiveRimeSchemaID(for: initialScheme)
+        if composition.useSchema(initialSchemaID) {
+            scheme = initialScheme
+            activeRimeSchemaID = initialSchemaID
+        } else {
+            activeRimeSchemaID = Scheme.full.rawValue
+        }
+        VoiceDebugLog.info("KB", "viewDidLoad scheme=\(scheme.rawValue) activeSchema=\(activeRimeSchemaID ?? "nil") fullAccess=\(hasFullAccess)")
         composition.setOutputForm(outputForm)
         view.backgroundColor = Self.background
         let stack = UIStackView()
@@ -865,19 +885,33 @@ final class KeyboardController: UIInputViewController {
         if refreshDisplayLanguage() { rebuild() }
         lastDeliveryLookup = nil
         voiceRefresh.start()
-        let sharedDefaults = UserDefaults(suiteName: "group.local.yah.voice")
+        let sharedDefaults = UserDefaults(suiteName: Self.appGroupSuite)
         let sharedRevision = sharedDefaults?.integer(forKey: "schemeSelectionRevision") ?? 0
         if let shared = sharedDefaults?.string(forKey: "scheme"),
            sharedRevision != UserDefaults.standard.integer(forKey: "keyboardSharedSchemeRevision"),
-           let sharedChoice = Scheme(rawValue: shared),
-           YahRimeSession.configure(), composition.useSchema(shared) {
-            scheme = sharedChoice
-            communityID = nil
-            UserDefaults.standard.removeObject(forKey: "communitySchema")
-            UserDefaults.standard.set(sharedRevision, forKey: "keyboardSharedSchemeRevision")
-            composition.setOutputForm(outputForm)
+           let sharedChoice = Scheme(rawValue: shared) {
+            let targetSchema = effectiveRimeSchemaID(for: sharedChoice)
+            if YahRimeSession.configure(), composition.useSchema(targetSchema) {
+                scheme = sharedChoice
+                activeRimeSchemaID = targetSchema
+                communityID = nil
+                UserDefaults.standard.removeObject(forKey: "communitySchema")
+                UserDefaults.standard.set(sharedRevision, forKey: "keyboardSharedSchemeRevision")
+                composition.setOutputForm(outputForm)
+            }
         }
         restoreCommunityScheme()
+        if communityID == nil {
+            let desiredSchema = effectiveRimeSchemaID(for: scheme)
+            if activeRimeSchemaID != desiredSchema,
+               YahRimeSession.configure(), composition.useSchema(desiredSchema) {
+                activeRimeSchemaID = desiredSchema
+                correctionSchemaID = nil
+                correctionCache.removeAll()
+                edgeTouches.removeAll()
+                composition.setOutputForm(outputForm)
+            }
+        }
         let previousSpelling = composition.spelling
         if YahRimeSession.refreshPersonalLexicon() {
             correctionCache.removeAll()
@@ -1009,8 +1043,10 @@ final class KeyboardController: UIInputViewController {
         if let saved, latest?.schemes.contains(where: { $0.id == saved }) == true,
            activateCommunity(saved) { rebuild(); return }
         if communityID != nil || saved != nil {
+            let targetSchema = effectiveRimeSchemaID(for: scheme)
             _ = YahRimeSession.configure()
-            _ = composition.useSchema(scheme.rawValue)
+            _ = composition.useSchema(targetSchema)
+            activeRimeSchemaID = targetSchema
             communityID = nil
             composition.setOutputForm(outputForm)
             UserDefaults.standard.removeObject(forKey: "communitySchema")
@@ -1862,9 +1898,10 @@ final class KeyboardController: UIInputViewController {
               communityID == nil, !english, page == .letters, composition.displaySpelling == raw,
               let engine = correctionSession else { return [] }
 
-        if correctionScheme != scheme {
-            guard engine.useSchema(scheme.rawValue) else { return [] }
-            correctionScheme = scheme
+        let targetSchema = effectiveRimeSchemaID(for: scheme)
+        if correctionSchemaID != targetSchema {
+            guard engine.useSchema(targetSchema) else { return [] }
+            correctionSchemaID = targetSchema
             correctionCache.removeAll(keepingCapacity: true)
         }
         if correctionForm != outputForm || correctionCache.count > 48 {
@@ -1967,8 +2004,10 @@ final class KeyboardController: UIInputViewController {
             hasUninsertedVoice: currentDocumentID != nil && VoiceDelivery.latestUninserted() != nil
         )
         settingsPanel.onSelectScheme = { [weak self] raw in
-            guard let self, let choice = Scheme(rawValue: raw),
-                  YahRimeSession.configure(), composition.useSchema(choice.rawValue) else { return }
+            guard let self, let choice = Scheme(rawValue: raw) else { return }
+            let targetSchema = effectiveRimeSchemaID(for: choice)
+            guard YahRimeSession.configure(), composition.useSchema(targetSchema) else { return }
+            activeRimeSchemaID = targetSchema
             communityID = nil
             UserDefaults.standard.removeObject(forKey: "communitySchema")
             correctionCache.removeAll()
