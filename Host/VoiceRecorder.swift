@@ -437,11 +437,13 @@ final class VoiceRecorder: NSObject {
         let session = AVAudioSession.sharedInstance()
         do {
             if forStandby {
-                try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetoothHFP])
+                try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
             } else {
                 try session.setCategory(.record, mode: .measurement, options: [])
             }
             try session.setActive(true)
+            let outs = session.currentRoute.outputs.map { "\($0.portType.rawValue)(\($0.portName))" }.joined(separator: ",")
+            VoiceDebugLog.info("Recorder", "audio active standby=\(forStandby) outputs=[\(outs)] otherPlaying=\(session.isOtherAudioPlaying)")
         } catch { throw VoiceRecorderError.recordingUnavailable }
     }
 
