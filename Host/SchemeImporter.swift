@@ -172,46 +172,6 @@ struct CommunitySchemeSettings: View {
     }
 }
 
-private actor PersonalLexiconStore {
-    private enum EditError: LocalizedError {
-        case duplicate
-
-        var errorDescription: String? {
-            L10n.text("已有相同词条和编码，请使用其他词条或编码。",
-                      "This phrase and code already exist. Choose a different phrase or code.")
-        }
-    }
-
-    static let shared = PersonalLexiconStore()
-    func load() throws -> [PersonalLexicon.Entry] { try PersonalLexicon.load() }
-
-    func change(removing old: PersonalLexicon.Entry? = nil, adding updates: [PersonalLexicon.Entry] = []) throws -> [PersonalLexicon.Entry] {
-        var current = try load()
-        if let old {
-            guard let index = current.firstIndex(of: old) else { throw PersonalLexicon.ImportError.changed }
-            guard !updates.contains(where: { update in
-                update.id != old.id && current.contains { $0.id == update.id }
-            }) else { throw EditError.duplicate }
-            current.remove(at: index)
-        }
-        let result = PersonalLexicon.merged(current, updates)
-        try PersonalLexicon.table(result).write(to: PersonalLexicon.file(), options: [.atomic, .completeFileProtection])
-        return result
-    }
-
-    func importFile(_ url: URL) throws -> [PersonalLexicon.Entry] {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        guard try handle.seekToEnd() <= PersonalLexicon.textLimit else { throw PersonalLexicon.ImportError.tooLarge }
-        try handle.seek(toOffset: 0)
-        let data = try handle.read(upToCount: PersonalLexicon.textLimit + 1) ?? Data()
-        let dictionary = url.lastPathComponent.lowercased().hasSuffix(".dict.yaml")
-        return try change(adding: PersonalLexicon.parse(data, rimeDictionary: dictionary))
-    }
-}
-
 private struct PhraseTableDocument: FileDocument {
     static var readableContentTypes: [UTType] { [.plainText] }
     let data: Data
@@ -235,8 +195,20 @@ private struct PersonalLexiconSettings: View {
     @State private var weight = ""
     @State private var message = ""
     @State private var busy = false
+    @State private var importPreview: PersonalLexicon.ImportPreview?
+    @State private var previewError = ""
+    @State private var applying = false
+    @State private var previewStale = false
+
+    private var presentingImportPreview: Binding<Bool> {
+        Binding(
+            get: { importPreview != nil },
+            set: { if !$0 { importPreview = nil } }
+        )
+    }
 
     var body: some View {
+        let preview = importPreview
         let matches = entries.lazy.filter { search.isEmpty || $0.phrase.localizedCaseInsensitiveContains(search) || $0.code.localizedCaseInsensitiveContains(search) }
         Form {
             Section {
@@ -293,10 +265,23 @@ private struct PersonalLexiconSettings: View {
                 }
             }
         }
+        .sheet(isPresented: presentingImportPreview) {
+            if let preview { previewSheet(preview) }
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.plainText, .tabSeparatedText, .data]) { result in
             switch result {
             case .success(let url):
-                run { try await PersonalLexiconStore.shared.importFile(url) }
+                guard !busy, importPreview == nil else { return }
+                busy = true
+                message = ""
+                Task { @MainActor in
+                    defer { busy = false }
+                    do {
+                        previewError = ""
+                        previewStale = false
+                        importPreview = try await PersonalLexiconStore.shared.previewImport(from: url)
+                    } catch { message = error.localizedDescription }
+                }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { message = error.localizedDescription }
             }
@@ -304,6 +289,56 @@ private struct PersonalLexiconSettings: View {
         .fileExporter(isPresented: $exporting, document: exporting ? PhraseTableDocument(entries: entries) : nil, contentType: .plainText, defaultFilename: "custom_phrase") { result in
             if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError { message = error.localizedDescription }
         }
+    }
+
+    private func previewSheet(_ preview: PersonalLexicon.ImportPreview) -> some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent(L10n.text("文件", "File"), value: preview.fileName)
+                    LabeledContent(L10n.text("新增", "Added"), value: "\(preview.addedCount)")
+                    LabeledContent(L10n.text("更新权重", "Weight Updates"), value: "\(preview.updatedCount)")
+                    LabeledContent(L10n.text("无变化", "Unchanged"), value: "\(preview.unchangedCount)")
+                }
+                if preview.isAllUnchanged {
+                    Section { Text(L10n.text("词库已包含这些条目。", "Your dictionary already contains these entries.")) }
+                } else if preview.exceedsLimit {
+                    Section { Text(PersonalLexicon.ImportError.tooLarge.localizedDescription) }
+                }
+                if previewStale && preview.canImport {
+                    Section { Text(L10n.text("词库已发生变化，已更新预览。请再次确认。", "Your dictionary changed, so this preview was refreshed. Please confirm again.")) }
+                }
+                if !preview.sampleChanges.isEmpty {
+                    Section(L10n.text("变化", "Changes")) {
+                        ForEach(preview.sampleChanges, id: \.entry.id) { change in
+                            VStack(alignment: .leading) {
+                                Text(change.entry.phrase).foregroundStyle(.primary)
+                                if let old = change.oldWeight {
+                                    Text(L10n.text("\(change.entry.code) · 权重 \(old) → \(change.entry.weight)", "\(change.entry.code) · Weight \(old) → \(change.entry.weight)"))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text(L10n.text("\(change.entry.code) · 权重 \(change.entry.weight)", "\(change.entry.code) · Weight \(change.entry.weight)"))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if applying { Section { ProgressView() } }
+                if !previewError.isEmpty { Section { Text(previewError) } }
+            }
+            .navigationTitle(L10n.text("导入预览", "Import Preview"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(L10n.text("取消", "Cancel")) { importPreview = nil }.disabled(applying)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.text("导入", "Import")) { confirmImport(preview) }
+                        .disabled(applying || !preview.canImport)
+                }
+            }
+        }
+        .interactiveDismissDisabled(applying)
     }
 
     private func open(_ entry: PersonalLexicon.Entry?) {
@@ -326,6 +361,28 @@ private struct PersonalLexiconSettings: View {
                 return result
             }
         } catch { message = error.localizedDescription }
+    }
+
+    private func confirmImport(_ preview: PersonalLexicon.ImportPreview) {
+        guard !applying, preview.canImport else { return }
+        applying = true
+        previewError = ""
+        Task { @MainActor in
+            defer { applying = false }
+            do {
+                switch try await PersonalLexiconStore.shared.apply(preview) {
+                case .applied(let result, let added, let updated):
+                    entries = result
+                    importPreview = nil
+                    previewStale = false
+                    message = L10n.text("导入完成：新增 \(added) 条，更新 \(updated) 条。", "Import complete: \(added) added, \(updated) updated.")
+                case .stale(let refreshed):
+                    entries = refreshed.baseline
+                    importPreview = refreshed
+                    previewStale = true
+                }
+            } catch { previewError = error.localizedDescription }
+        }
     }
 
     private func run(_ perform: @escaping @MainActor () async throws -> [PersonalLexicon.Entry]) {

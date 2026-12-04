@@ -88,6 +88,50 @@ final class Typing: KeyboardUITest {
         XCTAssertFalse(keyboardButton("展开候选").exists)
     }
 
+    func testSwipeUpSymbolsCanBeDisabledAndRestored() {
+        func chip(_ enabled: Bool) -> XCUIElement {
+            host.buttons.matching(NSPredicate(format: "label IN %@",
+                enabled ? ["上滑符号：开", "Swipe-Up Symbols On"] : ["上滑符号：关", "Swipe-Up Symbols Off"])).firstMatch
+        }
+        func openAppearance() {
+            openSettingsTile("外观与触感", "Appearance")
+        }
+        func flickE() {
+            let key = host.buttons.matching(NSPredicate(format: "label IN %@", ["e", "E"])).firstMatch
+            let start = key.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -55)), withVelocity: .fast, thenHoldForDuration: 0)
+        }
+
+        defer {
+            if !chip(false).exists && !chip(true).exists {
+                openAppearance()
+            }
+            if chip(false).exists { chip(false).tap() }
+            if chip(true).exists { tap("完成") }
+        }
+        openAppearance()
+        if chip(false).exists { chip(false).tap() }
+        XCTAssertTrue(chip(true).waitForExistence(timeout: 3))
+        chip(true).tap()
+        XCTAssertTrue(chip(false).waitForExistence(timeout: 3))
+        tap("完成")
+
+        openAppearance()
+        XCTAssertTrue(chip(false).waitForExistence(timeout: 3))
+        tap("完成")
+        tap("英")
+        flickE()
+        XCTAssertFalse((field.value as? String ?? "").contains("3"))
+        let before = field.value as? String ?? ""
+
+        openAppearance()
+        chip(false).tap()
+        XCTAssertTrue(chip(true).waitForExistence(timeout: 3))
+        tap("完成")
+        flickE()
+        XCTAssertEqual(field.value as? String, before + "3")
+    }
+
     func testCompactCandidatesAndNineKeySeparator() {
         type("ni")
         let candidate = candidateButton("你")

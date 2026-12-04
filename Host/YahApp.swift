@@ -170,6 +170,11 @@ private struct YahRootView: View {
                 } footer: {
                     Text(L10n.text("可在系统设置 → 通用 → 键盘 → 键盘中添加 YaH。使用连续听写时，请在该列表点 YaH，打开「允许完全访问」。", "Add YaH in Settings → General → Keyboard → Keyboards. To use continuous dictation, tap YaH in the list and turn on Allow Full Access."))
                 }
+                Section(L10n.text("诊断", "Diagnostics")) {
+                    NavigationLink(L10n.text("诊断与日志", "Diagnostics & logs")) {
+                        VoiceDebugLogView()
+                    }
+                }
             }
             .navigationTitle(Destination.keyboard.title)
         }
@@ -409,7 +414,7 @@ private struct SaveToastView: View {
 }
 
 private enum VoiceDestination: Hashable {
-    case history, debugLog
+    case history, historyEntry(UUID)
 }
 
 @MainActor
@@ -489,6 +494,8 @@ private struct VoiceSetupView: View {
     @State private var requestedRecovery: UUID?
     @State private var pendingSpeech: PendingSpeech?
     @State private var startTask: Task<Void, Never>?
+    @State private var startingKeyboardRecordingID: UUID?
+    @State private var enablingStandbyLaunchID: UUID?
     @State private var saveSucceeded = false
     private enum SaveState { case idle, saving, saved }
     private struct SaveToast {
@@ -525,7 +532,7 @@ private struct VoiceSetupView: View {
                 .navigationDestination(for: VoiceDestination.self) { destination in
                     switch destination {
                     case .history: VoiceHistoryView()
-                    case .debugLog: VoiceDebugLogView()
+                    case .historyEntry(let id): VoiceHistoryEntryDetailView(entryID: id)
                     }
                 }
                 .accessibilityHidden(handoffOverlay != nil)
@@ -595,8 +602,7 @@ private struct VoiceSetupView: View {
             let typeRaw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             VoiceDebugLog.warning("Host", "AVAudioSession.interruption type=\(String(describing: typeRaw))")
             if typeRaw == AVAudioSession.InterruptionType.began.rawValue {
-                endStandby()
-                recorder.fail()
+                handleAudioInterruption()
             }
         }
         .task {
@@ -755,10 +761,6 @@ private struct VoiceSetupView: View {
                     Text(L10n.text("转写结果只保存在本机，可在历史页调整保留天数。", "Transcripts are stored on this device. You can change how long they’re kept in Transcript history."))
                 }
 
-                Section(L10n.text("诊断", "Diagnostics")) {
-                    NavigationLink(L10n.text("诊断与日志", "Diagnostics & logs"), value: VoiceDestination.debugLog)
-                }
-
             }
             .navigationTitle(L10n.text("听写", "Dictation"))
             .navigationBarTitleDisplayMode(.large)
@@ -841,9 +843,14 @@ private struct VoiceSetupView: View {
         }
         guard phase == .idle, !enablingStandby else { return }
         enablingStandby = true
+        enablingStandbyLaunchID = launchID
         if let launchID { handoffOverlay = .arming(launchID) }
         enableTask = Task {
-            defer { enablingStandby = false; enableTask = nil }
+            defer {
+                enablingStandby = false
+                enablingStandbyLaunchID = nil
+                enableTask = nil
+            }
             do {
                 // Single-use mode allows time to return to the keyboard, then ends after the first segment.
                 let preparationMinutes = standbyMinutes == 0 ? 10 : standbyMinutes
@@ -939,6 +946,43 @@ private struct VoiceSetupView: View {
         VoiceHandoff.clearArmedStart()
         recorder.disableStandby()
         standby.finish()
+    }
+
+    private func handleAudioInterruption() {
+        let interruptedRecording = phase == .requestingPermission || phase == .recording
+        let interruptedPreparation = enablingStandby && enableTask?.isCancelled == false
+        let message = StatusMessage(
+            "录音被系统中断，本段未保存。中断结束后，点麦克风重新开始。",
+            "Recording was interrupted and wasn’t saved. Tap the microphone to start again after the interruption ends."
+        )
+
+        enableTask?.cancel()
+        dismissStandbyReturn()
+
+        if interruptedRecording {
+            startTask?.cancel()
+            startTask = nil
+            recorder.didFinish = nil
+            recorder.didCancelFromKeyboard = nil
+            if let id = recorder.keyboardSessionID ?? startingKeyboardRecordingID {
+                VoiceHandoff.publishFailure(message.render(), for: id)
+            }
+            startingKeyboardRecordingID = nil
+        } else if interruptedPreparation, let id = enablingStandbyLaunchID {
+            VoiceHandoff.publishFailure(message.render(), for: id)
+        }
+
+        // Withdraw the standby and any unclaimed start before releasing the audio session.
+        standby.finish(startFailure: phase == .idle ? message.render() : nil)
+        VoiceHandoff.clearArmedStart()
+        recorder.discardInterruptedCapture()
+
+        if interruptedRecording {
+            recorder.disconnectKeyboard()
+            draft = ""
+            phase = .idle
+        }
+        if interruptedRecording || interruptedPreparation { show(message, succeeded: false) }
     }
 
     private func refreshStandbyDeadline() {
@@ -1060,7 +1104,14 @@ private struct VoiceSetupView: View {
                     reportFailure(.init(error))
                 }
             }
+            startingKeyboardRecordingID = requestedID
             startTask = Task {
+                defer {
+                    if !Task.isCancelled {
+                        startingKeyboardRecordingID = nil
+                        startTask = nil
+                    }
+                }
                 do {
                     if requestedID != nil, recorder.standbyDeadline == nil { throw CancellationError() }
                     try await recorder.start()
@@ -1116,6 +1167,8 @@ private struct VoiceSetupView: View {
     private func cancelRecordingFromKeyboard() {
         guard phase == .requestingPermission || phase == .recording else { return }
         startTask?.cancel()
+        startTask = nil
+        startingKeyboardRecordingID = nil
         recorder.didFinish = nil
         recorder.didCancelFromKeyboard = nil
         if let id = recorder.keyboardSessionID { VoiceHandoff.clearStart(id) }
@@ -1129,6 +1182,8 @@ private struct VoiceSetupView: View {
     private func cancelRecording() {
         guard phase == .requestingPermission || phase == .recording else { return }
         startTask?.cancel()
+        startTask = nil
+        startingKeyboardRecordingID = nil
         recorder.didFinish = nil
         recorder.didCancelFromKeyboard = nil
         if let id = recorder.keyboardSessionID {
@@ -1354,12 +1409,12 @@ private final class StandbyControl: ObservableObject {
         try VoiceHandoff.publishStandby(current, notify: true)
     }
 
-    func finish() {
+    func finish(startFailure: String? = nil) {
         heartbeat?.invalidate()
         heartbeat = nil
         if let token { notify_cancel(token) }
         token = nil
-        if let session { VoiceHandoff.finishStandby(session) }
+        if let session { VoiceHandoff.finishStandby(session, startFailure: startFailure) }
         session = nil
         expires = nil
         lastStart = nil
@@ -1573,6 +1628,7 @@ struct YahVoiceShortcuts: AppShortcutsProvider {
 
 private struct VoiceHistoryView: View {
     @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
     @State private var entries: [VoiceHistoryEntry] = []
     @State private var retentionDays = VoiceHistoryRetention.defaultDays
     @State private var pendingRetention: Int?
@@ -1580,12 +1636,10 @@ private struct VoiceHistoryView: View {
     @State private var showingClearConfirmation = false
     @State private var copied = false
     @State private var copyTask: Task<Void, Never>?
-
-    private var days: [Date] {
-        Array(Set(entries.map { Calendar.current.startOfDay(for: $0.created) })).sorted(by: >)
-    }
+    @State private var searchText = ""
 
     var body: some View {
+        let groups = VoiceHistorySearch.filteredGroups(from: entries, query: searchText)
         List {
             Section {
                 Picker(L10n.text("保留时间", "Keep transcripts"), selection: Binding(
@@ -1616,23 +1670,29 @@ private struct VoiceHistoryView: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
+            } else if groups.isEmpty {
+                Section {
+                    Text(L10n.text("未找到匹配的转写", "No matching transcripts"))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
             } else {
-                ForEach(days, id: \.self) { day in
-                    Section(dayTitle(day)) {
-                        ForEach(entries.filter { Calendar.current.isDate($0.created, inSameDayAs: day) }) { entry in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(entry.text)
-                                    .lineLimit(4)
-                                    .textSelection(.enabled)
-                                Text(entry.created.formatted(.dateTime.hour().minute().locale(locale)))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .monospacedDigit()
+                ForEach(groups) { group in
+                    Section(dayTitle(group.day)) {
+                        ForEach(group.entries) { entry in
+                            NavigationLink(value: VoiceDestination.historyEntry(entry.id)) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(entry.text)
+                                        .lineLimit(4)
+                                        .foregroundStyle(.primary)
+                                    Text(entry.created.formatted(.dateTime.hour().minute().locale(locale)))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
                             }
-                            .contentShape(Rectangle())
-                            .onTapGesture { copy(entry.text) }
                             .contextMenu {
-                                Button(L10n.text("复制", "Copy")) { copy(entry.text) }
+                                Button(L10n.text("复制", "Copy")) { copy(entry) }
                                 Button(L10n.text("删除", "Delete"), role: .destructive) { delete(entry) }
                             }
                             .swipeActions {
@@ -1643,6 +1703,7 @@ private struct VoiceHistoryView: View {
                 }
             }
         }
+        .searchable(text: $searchText, prompt: Text(L10n.text("搜索转写", "Search transcripts")))
         .navigationTitle(L10n.text("转写历史", "Transcript history"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1660,6 +1721,9 @@ private struct VoiceHistoryView: View {
             }
         }
         .onAppear { reload() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { reload() }
+        }
     }
 
     private func dayTitle(_ day: Date) -> String {
@@ -1695,8 +1759,82 @@ private struct VoiceHistoryView: View {
         reload()
     }
 
-    private func copy(_ text: String) {
-        UIPasteboard.general.string = text
+    private func copy(_ entry: VoiceHistoryEntry) {
+        reload()
+        guard let fresh = entries.first(where: { $0.id == entry.id }) else { return }
+        UIPasteboard.general.string = fresh.text
+        copied = true
+        copyTask?.cancel()
+        copyTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { copied = false }
+        }
+    }
+}
+
+private struct VoiceHistoryEntryDetailView: View {
+    let entryID: UUID
+
+    @Environment(\.locale) private var locale
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var entry: VoiceHistoryEntry?
+    @State private var copied = false
+    @State private var copyTask: Task<Void, Never>?
+
+    var body: some View {
+        Group {
+            if let entry {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text(entry.created.formatted(.dateTime.year().month().day().hour().minute().locale(locale)))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                        Text(entry.text)
+                            .textSelection(.enabled)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .padding(16)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .background(Color(uiColor: .systemGroupedBackground))
+            } else {
+                Text(L10n.text("这条转写已不可用", "This transcript is no longer available"))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .padding(16)
+                    .background(Color(uiColor: .systemGroupedBackground))
+            }
+        }
+        .navigationTitle(L10n.text("转写详情", "Transcript"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if entry != nil {
+                    if copied { Text(L10n.text("已复制", "Copied")).font(.caption) }
+                    Button(L10n.text("复制全文", "Copy full text")) { copyFullText() }
+                }
+            }
+        }
+        .onAppear { refresh() }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active { refresh() }
+        }
+    }
+
+    private func refresh() {
+        entry = VoiceHistoryStore.shared.entries().first { $0.id == entryID }
+        if entry == nil {
+            copyTask?.cancel()
+            copied = false
+        }
+    }
+
+    private func copyFullText() {
+        refresh()
+        guard let entry else { return }
+        UIPasteboard.general.string = entry.text
         copied = true
         copyTask?.cancel()
         copyTask = Task {

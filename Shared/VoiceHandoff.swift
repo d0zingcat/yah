@@ -223,9 +223,12 @@ extension VoiceHandoff {
         }
     }
 
-    static func finishStandby(_ session: Standby) {
+    static func finishStandby(_ session: Standby, startFailure: String? = nil) {
         let removed = (try? Store.withControlLock { () -> Bool in
             guard Store.read(Standby.self, .standby)?.id == session.id else { return false }
+            if let startFailure, let id = pendingStart(in: session), failure(for: id) == nil {
+                writeFailure(startFailure, for: id)
+            }
             for artifact in [Store.Artifact.standby, .start, .end, .retry, .armed] {
                 try? Store.remove(artifact)
             }
@@ -307,9 +310,14 @@ extension VoiceHandoff {
     }
 
     static func publishFailure(_ message: String, for id: UUID) {
-        let written = (try? Store.write(Failure(id: id, message: message, expires: Date().addingTimeInterval(30)), .failure)) != nil
+        writeFailure(message, for: id)
         notifyStateChanged()
-        if written { Store.transition(.recordingFailurePublished, level: .warning) }
+    }
+
+    private static func writeFailure(_ message: String, for id: UUID) {
+        if (try? Store.write(Failure(id: id, message: message, expires: Date().addingTimeInterval(30)), .failure)) != nil {
+            Store.transition(.recordingFailurePublished, level: .warning)
+        }
     }
 
     static func failure(for id: UUID) -> String? {
@@ -613,9 +621,19 @@ extension VoiceHandoff {
                 throw CocoaError(.fileWriteNoPermission)
             }
             defer { close(fd) }
-            guard flock(fd, LOCK_EX) == 0 else {
-                report(.lock, .acquireLock, .ioFailure)
-                throw CocoaError(.fileWriteUnknown)
+            // A suspended peer can retain the control lock across extension suspension.
+            let deadline = DispatchTime.now() + .milliseconds(100)
+            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                let failure = errno
+                guard failure == EWOULDBLOCK || failure == EINTR else {
+                    report(.lock, .acquireLock, .ioFailure)
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                guard DispatchTime.now() < deadline else {
+                    report(.lock, .acquireLock, .ioFailure)
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                usleep(100)
             }
             defer { flock(fd, LOCK_UN) }
             return try perform()

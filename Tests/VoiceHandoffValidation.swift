@@ -31,6 +31,7 @@ enum VoiceHandoffValidation {
 
         let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["YAH_VOICE_VALIDATION_DIRECTORY"]!)
         try validateHandoff(at: root)
+        try validateInterruptionReplay()
         try validateDiagnostics(at: root)
         try validateLockTimeout(at: root)
         print("Voice handoff and cross-process log validation passed.")
@@ -85,6 +86,62 @@ enum VoiceHandoffValidation {
         let log = VoiceDebugLog.read()
         precondition(log.components(separatedBy: "standby start requested").count == 2)
         precondition(!log.contains(transcript) && !log.contains(id.uuidString) && !log.contains(ticket.uuidString))
+    }
+
+    private static func validateInterruptionReplay() throws {
+        let message = "Recording was interrupted and wasn’t saved. Tap the microphone to start again after the interruption ends."
+        let expires = Date().addingTimeInterval(60)
+        let standby = VoiceHandoff.Standby(id: UUID(), expires: expires)
+        try VoiceHandoff.publishStandby(standby)
+        let launch = UUID()
+        try VoiceHandoff.publishArmedStart(launchID: launch, sessionID: standby.id)
+        let starting = try VoiceHandoff.requestStart(in: standby)
+
+        VoiceHandoff.finishStandby(standby, startFailure: message)
+        precondition(VoiceHandoff.standby() == nil)
+        precondition(VoiceHandoff.pendingStart(in: standby) == nil)
+        precondition(VoiceHandoff.pendingArmedStart(for: standby) == nil)
+        precondition(VoiceHandoff.failure(for: starting) == message)
+        precondition(VoiceHandoff.failure(for: UUID()) == nil)
+        do {
+            _ = try VoiceHandoff.requestStart(in: standby)
+            preconditionFailure("Expected the interrupted standby to reject a late start")
+        } catch let error as CocoaError where error.code == .userCancelled {}
+
+        let next = VoiceHandoff.Standby(id: UUID(), expires: expires)
+        try VoiceHandoff.publishStandby(next)
+        let recording = try VoiceHandoff.requestStart(in: next)
+        VoiceHandoff.finishStandby(standby, startFailure: message)
+        precondition(VoiceHandoff.pendingStart(in: next) == recording)
+        precondition(VoiceHandoff.failure(for: recording) == nil)
+
+        try VoiceHandoff.publishRecording(.init(id: recording, started: Date()))
+        VoiceHandoff.publishFailure(message, for: recording)
+        VoiceHandoff.finishStandby(next)
+        VoiceHandoff.endRecording(recording)
+        precondition(VoiceHandoff.activeRecording() == nil)
+        precondition(VoiceHandoff.failure(for: recording) == message)
+
+        let transcribing = VoiceHandoff.Standby(id: UUID(), expires: expires)
+        try VoiceHandoff.publishStandby(transcribing)
+        let processing = try VoiceHandoff.requestStart(in: transcribing)
+        try VoiceHandoff.publishRecording(.init(id: processing, started: Date(), transcribing: true))
+        try VoiceHandoff.publishRecovery(processing, expires: expires)
+        VoiceHandoff.finishStandby(transcribing)
+        precondition(VoiceHandoff.activeRecording()?.id == processing)
+        precondition(VoiceHandoff.activeRecording()?.transcribing == true)
+        precondition(VoiceHandoff.recovery()?.recording == processing)
+        precondition(VoiceHandoff.failure(for: processing) == nil)
+        VoiceHandoff.endRecording(processing)
+        VoiceHandoff.clearRecovery(processing)
+
+        let idle = VoiceHandoff.Standby(id: UUID(), expires: expires)
+        try VoiceHandoff.publishStandby(idle)
+        try VoiceHandoff.publishArmedStart(launchID: launch, sessionID: idle.id)
+        VoiceHandoff.finishStandby(idle, startFailure: message)
+        precondition(VoiceHandoff.standby() == nil)
+        precondition(VoiceHandoff.pendingArmedStart(for: idle) == nil)
+        precondition(VoiceHandoff.failure(for: launch) == nil)
     }
 
     private static func validateDiagnostics(at root: URL) throws {
