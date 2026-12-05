@@ -448,6 +448,7 @@ private struct VoiceSetupView: View {
     @Environment(\.locale) private var locale
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @AppStorage("voiceStandbyMinutes") private var standbyMinutes = 10
+    @AppStorage(StandbyAudioStrategy.defaultsKey) private var standbyStrategyRaw = StandbyAudioStrategy.engineAlwaysOn.rawValue
     @State private var configuration = VoiceConfiguration.defaults
     @State private var recorder = VoiceRecorder()
     @StateObject private var standby = StandbyControl()
@@ -674,6 +675,11 @@ private struct VoiceSetupView: View {
                         ForEach([3, 10], id: \.self) { minutes in
                             let duration = minutes.formatted(.number.locale(locale))
                             Text(L10n.text("\(duration) 分钟（免跳转）", "\(duration) minutes")).tag(minutes)
+                        }
+                    }
+                    Picker(L10n.text("后台保活模式", "Standby mode"), selection: $standbyStrategyRaw) {
+                        ForEach(StandbyAudioStrategy.userSelectable) { mode in
+                            Text(mode.title).tag(mode.rawValue)
                         }
                     }
                     Toggle(L10n.text("开始后自动返回原应用", "Auto-return to the previous app"), isOn: $autoReturnToHostApp)
