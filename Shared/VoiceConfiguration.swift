@@ -25,7 +25,7 @@ struct VoiceConfiguration: Codable, Equatable {
         var defaultModel: String {
             switch self {
             case .elevenLabs: "scribe_v3"
-            case .openAI: "gpt-4o-transcribe"
+            case .openAI: "gpt-transcribe"
             }
         }
 
