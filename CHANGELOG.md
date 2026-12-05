@@ -11,6 +11,11 @@
 
 ## 2026-12-05
 
+### 0.2 (1)
+
+- 正式开启 `0.2` 版本系列：支持在 iOS 26.4+ 首次语音跳转主应用后自动返回任意原 App，待机期间后续语音输入可直接在键盘内无缝唤起。
+- 优化待机音频会话配置（`.mixWithOthers` + `.defaultToSpeaker` + `.allowBluetoothA2DP`，移除 `.allowBluetoothHFP`），减少对手机外放与蓝牙耳机音乐播放的干扰。
+
 ### 0.1 (78)
 
 - 支持在 iOS 26.4+ 语音首次跳转后自动返回任意原 App：通过 ObjC `+load` 启用并监听键盘仲裁器状态（`Keyboard/ArbiterHook.m`），结合 `_hostPID` 传递宿主 App 标识并在主 App 启动待机后切回原 App。
