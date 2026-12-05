@@ -9,6 +9,7 @@ config_version: '2026-02-06'
 # 方案列表
 schema_list:
   - schema: rime_ice
+  - schema: yah_pinyin_correction
   - schema: yah_t9
   - schema: yah_xiaohe
   - schema: yah_ziranma

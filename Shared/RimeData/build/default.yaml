@@ -126,6 +126,7 @@ recognizer:
     url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|^[a-z]+[.].+$"
 schema_list:
   - schema: rime_ice
+  - schema: yah_pinyin_correction
   - schema: yah_t9
   - schema: yah_xiaohe
   - schema: yah_ziranma

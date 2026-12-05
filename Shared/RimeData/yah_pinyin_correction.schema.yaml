@@ -1,0 +1,7 @@
+schema: {schema_id: yah_pinyin_correction, name: yah_pinyin_correction, version: '1', dependencies: [melt_eng, radical_pinyin]}
+__include: rime_ice.schema:/
+__patch:
+  schema/schema_id: yah_pinyin_correction
+  schema/name: 雾凇拼音（邻近键纠错）
+  translator/prism: rime_ice
+  translator/enable_correction: true

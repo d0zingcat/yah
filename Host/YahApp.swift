@@ -52,6 +52,8 @@ private struct YahRootView: View {
     @AppStorage("yahKeyboardOnboardingCompleted") private var onboardingCompleted = false
     @AppStorage(L10n.preferenceKey, store: L10n.sharedDefaults)
     private var interfaceLanguage = L10n.Language.system
+    @AppStorage("pinyinTypoCorrection", store: UserDefaults(suiteName: "group.local.yah.voice"))
+    private var pinyinTypoCorrection = false
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @State private var keyboardActivated = false
     @State private var selectedTab = Destination.typing
@@ -159,6 +161,12 @@ private struct YahRootView: View {
                     }
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("interface-language-picker")
+                }
+                Section {
+                    Toggle(L10n.text("全拼邻近键纠错", "Full Pinyin Typo Correction"), isOn: $pinyinTypoCorrection)
+                        .accessibilityIdentifier("pinyin-typo-correction-toggle")
+                } footer: {
+                    Text(L10n.text("开启后，全拼盲打误触相邻键位时自动尝试纠错（实验性）。", "Automatically corrects adjacent-key typos in Full Pinyin (experimental)."))
                 }
                 Section {
                     NavigationLink(L10n.text("查看键盘启用引导", "View keyboard setup guide")) {
