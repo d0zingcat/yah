@@ -728,13 +728,13 @@ private struct VoiceSetupView: View {
                 }
 
                 Section {
-                    Picker(L10n.text("服务商", "Provider"), selection: $configuration.provider) {
+                    Picker(L10n.text("服务商", "Provider"), selection: Binding(
+                        get: { configuration.provider },
+                        set: { configuration.switchProvider(to: $0) }
+                    )) {
                         ForEach(VoiceConfiguration.Provider.allCases) { provider in
                             Text(provider.displayName).tag(provider)
                         }
-                    }
-                    .onChange(of: configuration.provider) { newProvider in
-                        configuration.applyDefaults(for: newProvider)
                     }
                     SecureField(configuration.provider.apiKeyPlaceholder, text: $configuration.apiKey)
                         .textInputAutocapitalization(.never)
