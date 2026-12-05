@@ -1,6 +1,11 @@
 import AVFAudio
+import AVFoundation
+import AVKit
+import CoreMedia
+import CoreVideo
 import Darwin
 import Foundation
+import UIKit
 
 private let previewSampleInterval: TimeInterval = 0.08
 
@@ -45,8 +50,10 @@ enum StandbyAudioStrategy: String, CaseIterable, Identifiable {
     case engineInputMute
     case recorderPause
     case engineAlwaysOn
+    case pictureInPicture
 
     static let defaultsKey = "voiceStandbyAudioStrategy"
+    static let userSelectable: [StandbyAudioStrategy] = [.engineAlwaysOn, .pictureInPicture]
 
     static var current: StandbyAudioStrategy {
         get {
@@ -61,13 +68,20 @@ enum StandbyAudioStrategy: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var displayName: String {
+    var title: String {
         switch self {
-        case .engineInputMute: return "A: 引擎常开 + setInputMuted"
-        case .recorderPause: return "B: AVAudioRecorder.pause 复用"
-        case .engineAlwaysOn: return "C: 引擎常开（稳定基线）"
+        case .engineAlwaysOn:
+            L10n.text("灵动岛模式（极速起录）", "Dynamic Island (Instant start)")
+        case .pictureInPicture:
+            L10n.text("画中画模式（待机不占麦克风）", "Picture in Picture (No mic in standby)")
+        case .engineInputMute:
+            "A: 引擎常开 + setInputMuted"
+        case .recorderPause:
+            "B: AVAudioRecorder.pause 复用"
         }
     }
+
+    var displayName: String { title }
 }
 
 enum VoiceRecorderError: LocalizedError {
@@ -376,6 +390,7 @@ final class VoiceRecorder: NSObject {
     private var engine: AVAudioEngine?
     private var capture: StandbyCapture?
     private var keepAlivePlayer: AVAudioPlayer?
+    private var pipKeepAlive: PictureInPictureKeepAlive?
     private var standbyToken: UUID?
     private var activeStrategy: StandbyAudioStrategy = .engineInputMute
     private var standbyRecorderSegmentStart: UInt64 = 44
@@ -559,14 +574,25 @@ final class VoiceRecorder: NSObject {
         try Task.checkCancellation()
         guard pendingStandby == request else { throw CancellationError() }
         guard granted else { throw VoiceRecorderError.permissionDenied }
-        let strategy: StandbyAudioStrategy = .engineAlwaysOn
+        let strategy = StandbyAudioStrategy.current
         activeStrategy = strategy
         do {
             try activateAudio(forStandby: true)
-            if strategy != .engineAlwaysOn {
+            if strategy != .engineAlwaysOn && strategy != .pictureInPicture {
                 try ensureKeepAlivePlayer()
             }
             switch strategy {
+            case .pictureInPicture:
+                let pip = PictureInPictureKeepAlive()
+                pip.onStopped = { [weak self] in
+                    Task { @MainActor in
+                        guard let self, self.pipKeepAlive === pip else { return }
+                        self.endStandby(keeping: true)
+                    }
+                }
+                pip.start()
+                pipKeepAlive = pip
+                VoiceDebugLog.info("Recorder", "enableStandby ready (pictureInPicture)")
             case .engineInputMute, .engineAlwaysOn:
                 if #available(iOS 17.0, *) {
                     try? AVAudioApplication.shared.setInputMuted(false)
@@ -593,6 +619,8 @@ final class VoiceRecorder: NSObject {
             }
         } catch {
             stopStandbyCaptureEngine()
+            pipKeepAlive?.stop()
+            pipKeepAlive = nil
             if let current = recorder {
                 recorder = nil
                 current.delegate = nil
@@ -646,7 +674,7 @@ final class VoiceRecorder: NSObject {
     }
 
     private func endStandby(keeping: Bool) {
-        guard standbyToken != nil || capture != nil || engine != nil || keepAlivePlayer != nil || recorder != nil else { return }
+        guard standbyToken != nil || capture != nil || engine != nil || keepAlivePlayer != nil || pipKeepAlive != nil || recorder != nil else { return }
         standbyToken = nil
         standbyDeadline = nil
         deadlineTimer?.invalidate()
@@ -671,6 +699,8 @@ final class VoiceRecorder: NSObject {
             try? AVAudioApplication.shared.setInputMuted(false)
         }
         stopStandbyCaptureEngine()
+        pipKeepAlive?.stop()
+        pipKeepAlive = nil
         keepAlivePlayer?.stop()
         keepAlivePlayer = nil
         deactivateAudio()
@@ -717,6 +747,17 @@ final class VoiceRecorder: NSObject {
             throw VoiceRecorderError.recordingUnavailable
         }
         switch activeStrategy {
+        case .pictureInPicture:
+            let remaining = max(1, deadline.timeIntervalSinceNow)
+            let activeCapture = try startStandbyEngine(remaining: remaining)
+            let id = try activeCapture.begin(url: url, settings: Self.wavSettings, maximum: Self.maximumDuration)
+            startPreview()
+            segmentTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self, weak activeCapture] _ in
+                Task { @MainActor in
+                    guard let self, let activeCapture, self.capture === activeCapture, activeCapture.matches(id) else { return }
+                    self.stop()
+                }
+            }
         case .engineInputMute, .engineAlwaysOn:
             guard let capture, engine?.isRunning == true else {
                 VoiceDebugLog.error("Recorder", "startStandbyCapture: engine not running")
@@ -829,7 +870,9 @@ final class VoiceRecorder: NSObject {
         }
         if let capture {
             let result = capture.end(keeping: true)
-            if activeStrategy == .engineInputMute, #available(iOS 17.0, *) {
+            if activeStrategy == .pictureInPicture {
+                stopStandbyCaptureEngine()
+            } else if activeStrategy == .engineInputMute, #available(iOS 17.0, *) {
                 do {
                     try AVAudioApplication.shared.setInputMuted(true)
                     VoiceDebugLog.info("Recorder", "setInputMuted(true) succeeded; engineRunning=\(engine?.isRunning ?? false)")
@@ -859,7 +902,9 @@ final class VoiceRecorder: NSObject {
         }
         if let capture {
             _ = capture.end(keeping: false)
-            if activeStrategy == .engineInputMute, #available(iOS 17.0, *) {
+            if activeStrategy == .pictureInPicture {
+                stopStandbyCaptureEngine()
+            } else if activeStrategy == .engineInputMute, #available(iOS 17.0, *) {
                 try? AVAudioApplication.shared.setInputMuted(true)
                 VoiceDebugLog.info("Recorder", "setInputMuted(true) on cancel")
             }
@@ -906,5 +951,175 @@ extension VoiceRecorder: @preconcurrency AVAudioRecorderDelegate {
         guard recorder != nil else { return }
         cancel()
         didFinish?(.failure(VoiceRecorderError.recordingUnavailable))
+    }
+}
+
+/// Keeps the host app alive in background during voice standby using an invisible
+/// `AVSampleBufferDisplayLayer` + `AVPictureInPictureController` without holding the microphone open.
+@MainActor
+private final class PictureInPictureKeepAlive: NSObject,
+    AVPictureInPictureControllerDelegate,
+    AVPictureInPictureSampleBufferPlaybackDelegate {
+    var onStopped: (() -> Void)?
+
+    private var hostView: UIView?
+    private var displayLayer: AVSampleBufferDisplayLayer?
+    private var pipController: AVPictureInPictureController?
+    private var frameTimer: Timer?
+    private var isActive = false
+
+    func start() {
+        guard !isActive, AVPictureInPictureController.isPictureInPictureSupported() else {
+            VoiceDebugLog.warning("Recorder", "PiP not supported or already active")
+            return
+        }
+        guard let window = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive || $0.activationState == .foregroundInactive })?
+            .windows.first(where: { $0.isKeyWindow }) ?? UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene }).first?.windows.first else {
+            VoiceDebugLog.warning("Recorder", "PiP start: no UIWindow available")
+            return
+        }
+
+        let container = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
+        container.alpha = 0.01
+        container.isUserInteractionEnabled = false
+
+        let layer = AVSampleBufferDisplayLayer()
+        layer.frame = container.bounds
+        layer.videoGravity = .resizeAspectFill
+        container.layer.addSublayer(layer)
+        window.addSubview(container)
+
+        let source = AVPictureInPictureController.ContentSource(
+            sampleBufferDisplayLayer: layer,
+            playbackDelegate: self
+        )
+        let controller = AVPictureInPictureController(contentSource: source)
+        controller.delegate = self
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.requiresLinearPlayback = true
+
+        hostView = container
+        displayLayer = layer
+        pipController = controller
+        isActive = true
+
+        enqueueBlankFrame()
+        frameTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.enqueueBlankFrame() }
+        }
+        VoiceDebugLog.info("Recorder", "PiP keep-alive armed (autoStartFromInline=true)")
+    }
+
+    func stop() {
+        guard isActive else { return }
+        isActive = false
+        frameTimer?.invalidate()
+        frameTimer = nil
+        if let pip = pipController, pip.isPictureInPictureActive {
+            pip.stopPictureInPicture()
+        }
+        pipController?.delegate = nil
+        pipController = nil
+        if #available(iOS 17.0, *) {
+            displayLayer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        } else {
+            displayLayer?.flushAndRemoveImage()
+        }
+        displayLayer?.removeFromSuperlayer()
+        displayLayer = nil
+        hostView?.removeFromSuperview()
+        hostView = nil
+        VoiceDebugLog.info("Recorder", "PiP keep-alive stopped")
+    }
+
+    private func enqueueBlankFrame() {
+        guard let layer = displayLayer else { return }
+        guard let sample = Self.makeBlankSampleBuffer() else { return }
+        if #available(iOS 17.0, *) {
+            if layer.sampleBufferRenderer.status == .failed {
+                layer.sampleBufferRenderer.flush()
+            }
+            layer.sampleBufferRenderer.enqueue(sample)
+        } else {
+            if layer.status == .failed {
+                layer.flush()
+            }
+            layer.enqueue(sample)
+        }
+    }
+
+    private static func makeBlankSampleBuffer() -> CMSampleBuffer? {
+        var pixelBuffer: CVPixelBuffer?
+        let attrs: [String: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey as String: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+        ]
+        guard CVPixelBufferCreate(kCFAllocatorDefault, 2, 2, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
+              let buffer = pixelBuffer else { return nil }
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let base = CVPixelBufferGetBaseAddress(buffer) {
+            memset(base, 0, CVPixelBufferGetDataSize(buffer))
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+
+        var formatDesc: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer, formatDescriptionOut: &formatDesc) == noErr,
+              let desc = formatDesc else { return nil }
+
+        var timing = CMSampleTimingInfo(
+            duration: CMTime(value: 1, timescale: 1),
+            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+            decodeTimeStamp: .invalid
+        )
+        var sampleBuffer: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: kCFAllocatorDefault,
+            imageBuffer: buffer,
+            formatDescription: desc,
+            sampleTiming: &timing,
+            sampleBufferOut: &sampleBuffer
+        ) == noErr else { return nil }
+        return sampleBuffer
+    }
+
+    nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in
+            VoiceDebugLog.info("Recorder", "PiP didStart")
+        }
+    }
+
+    nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        Task { @MainActor in
+            VoiceDebugLog.info("Recorder", "PiP didStop")
+            if self.isActive {
+                self.onStopped?()
+            }
+        }
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        Task { @MainActor in
+            VoiceDebugLog.warning("Recorder", "PiP failedToStart: \(error.localizedDescription)")
+        }
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
+
+    nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
+        CMTimeRange(start: .zero, duration: .positiveInfinity)
+    }
+
+    nonisolated func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool {
+        false
+    }
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
+        completionHandler()
     }
 }
