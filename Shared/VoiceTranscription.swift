@@ -18,7 +18,7 @@ enum VoiceTranscriptionError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .missingAPIKey:
-            L10n.text("请在 YaH 中填写 ElevenLabs API Key。", "Enter your ElevenLabs API key in YaH.")
+            L10n.text("请在 YaH 中填写语音服务 API Key。", "Enter your voice service API key in YaH.")
         case .invalidEndpoint:
             L10n.text("语音服务地址无效，必须使用 HTTPS。", "The voice service URL must be a valid HTTPS address.")
         case .unreadableAudio:
@@ -68,7 +68,100 @@ enum VoiceTranscriptionProviderFactory {
         switch configuration.provider {
         case .elevenLabs:
             ElevenLabsTranscriptionProvider()
+        case .openAI:
+            OpenAITranscriptionProvider()
         }
+    }
+}
+
+struct OpenAITranscriptionProvider: VoiceTranscriptionProvider {
+    private let session: URLSession
+
+    init(session: URLSession = .shared) {
+        self.session = session
+    }
+
+    func transcribe(
+        audioURL: URL,
+        configuration: VoiceConfiguration
+    ) async throws -> String {
+        let apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !apiKey.isEmpty else {
+            throw VoiceTranscriptionError.missingAPIKey
+        }
+        guard configuration.hasValidEndpoint, let endpoint = URL(string: configuration.endpoint) else {
+            throw VoiceTranscriptionError.invalidEndpoint
+        }
+        guard let audio = try? Data(contentsOf: audioURL) else {
+            throw VoiceTranscriptionError.unreadableAudio
+        }
+
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var request = URLRequest(url: endpoint, timeoutInterval: 120)
+        request.httpMethod = "POST"
+        request.setValue(
+            "multipart/form-data; boundary=\(boundary)",
+            forHTTPHeaderField: "Content-Type"
+        )
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.httpBody = multipartBody(
+            boundary: boundary,
+            audio: audio,
+            configuration: configuration
+        )
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw VoiceTranscriptionError.invalidResponse
+        }
+        guard (200...299).contains(http.statusCode) else {
+            let body = try? JSONDecoder().decode(OpenAIErrorResponse.self, from: data)
+            throw VoiceTranscriptionError.server(
+                status: http.statusCode,
+                message: body?.error?.message ?? L10n.text("服务暂时不可用", "The service is temporarily unavailable.")
+            )
+        }
+
+        guard let decoded = try? JSONDecoder().decode(OpenAITranscriptionResponse.self, from: data) else {
+            throw VoiceTranscriptionError.invalidResponse
+        }
+        let text = decoded.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw VoiceTranscriptionError.noSpeech }
+        return text
+    }
+
+    private func multipartBody(
+        boundary: String,
+        audio: Data,
+        configuration: VoiceConfiguration
+    ) -> Data {
+        var body = Data()
+        body.appendFormField(name: "model", value: configuration.model, boundary: boundary)
+        body.appendFormField(name: "response_format", value: "json", boundary: boundary)
+        if !configuration.language.isEmpty {
+            body.appendFormField(name: "language", value: configuration.language, boundary: boundary)
+        }
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"voice.wav\"\r\n"
+                .data(using: .utf8)!
+        )
+        body.append("Content-Type: audio/wav\r\n\r\n".data(using: .utf8)!)
+        body.append(audio)
+        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        return body
+    }
+}
+
+private struct OpenAITranscriptionResponse: Decodable {
+    let text: String
+}
+
+private struct OpenAIErrorResponse: Decodable {
+    let error: Detail?
+
+    struct Detail: Decodable {
+        let message: String?
     }
 }
 
