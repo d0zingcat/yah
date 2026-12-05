@@ -984,10 +984,14 @@ private final class PictureInPictureKeepAlive: NSObject,
 
         let container = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
         container.alpha = 0.01
+        container.isOpaque = false
+        container.backgroundColor = .clear
         container.isUserInteractionEnabled = false
 
         let layer = AVSampleBufferDisplayLayer()
         layer.frame = container.bounds
+        layer.isOpaque = false
+        layer.backgroundColor = UIColor.clear.cgColor
         layer.videoGravity = .resizeAspectFill
         container.layer.addSublayer(layer)
         window.addSubview(container)
@@ -1000,6 +1004,13 @@ private final class PictureInPictureKeepAlive: NSObject,
         controller.delegate = self
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         controller.requiresLinearPlayback = true
+        let controlsSel = NSSelectorFromString(["setControls", "Style:"].joined())
+        if controller.responds(to: controlsSel),
+           let method = class_getInstanceMethod(type(of: controller), controlsSel) {
+            typealias SetControlsIMP = @convention(c) (AnyObject, Selector, Int) -> Void
+            let imp = unsafeBitCast(method_getImplementation(method), to: SetControlsIMP.self)
+            imp(controller, controlsSel, 1)
+        }
 
         hostView = container
         displayLayer = layer
@@ -1053,12 +1064,13 @@ private final class PictureInPictureKeepAlive: NSObject,
 
     private static func makeBlankSampleBuffer() -> CMSampleBuffer? {
         var pixelBuffer: CVPixelBuffer?
+        let width = max(4 * Int(UIScreen.main.nativeBounds.width), 2432)
         let attrs: [String: Any] = [
             kCVPixelBufferCGImageCompatibilityKey as String: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey as String: true,
             kCVPixelBufferIOSurfacePropertiesKey as String: [:]
         ]
-        guard CVPixelBufferCreate(kCFAllocatorDefault, 2, 2, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
+        guard CVPixelBufferCreate(kCFAllocatorDefault, width, 1, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pixelBuffer) == kCVReturnSuccess,
               let buffer = pixelBuffer else { return nil }
         CVPixelBufferLockBaseAddress(buffer, [])
         if let base = CVPixelBufferGetBaseAddress(buffer) {
