@@ -962,6 +962,12 @@ private final class PictureInPictureKeepAlive: NSObject,
     AVPictureInPictureSampleBufferPlaybackDelegate {
     var onStopped: (() -> Void)?
 
+    private static var markedAdapters = NSHashTable<AnyObject>.weakObjects()
+    private static var markedPlaybackStates = NSHashTable<AnyObject>.weakObjects()
+    private static var adapterHooksInstalled = false
+    private static var updateStateHookedClasses = Set<String>()
+    private static var contentTypeHookedClasses = Set<String>()
+
     private var hostView: UIView?
     private var displayLayer: AVSampleBufferDisplayLayer?
     private var pipController: AVPictureInPictureController?
@@ -982,8 +988,10 @@ private final class PictureInPictureKeepAlive: NSObject,
             return
         }
 
-        let container = UIView(frame: CGRect(x: 0, y: 0, width: 2, height: 2))
-        container.alpha = 0.01
+        Self.installAdapterClassHooksIfNeeded()
+
+        let container = UIView(frame: CGRect(x: window.bounds.width - 369, y: 0, width: 369, height: 208))
+        container.alpha = 1
         container.isOpaque = false
         container.backgroundColor = .clear
         container.isUserInteractionEnabled = false
@@ -992,9 +1000,20 @@ private final class PictureInPictureKeepAlive: NSObject,
         layer.frame = container.bounds
         layer.isOpaque = false
         layer.backgroundColor = UIColor.clear.cgColor
-        layer.videoGravity = .resizeAspectFill
+        layer.videoGravity = .resizeAspect
+        layer.preventsDisplaySleepDuringVideoPlayback = false
+        var timebase: CMTimebase?
+        if CMTimebaseCreateWithSourceClock(
+            allocator: kCFAllocatorDefault,
+            sourceClock: CMClockGetHostTimeClock(),
+            timebaseOut: &timebase
+        ) == noErr, let timebase {
+            CMTimebaseSetTime(timebase, time: CMClockGetTime(CMClockGetHostTimeClock()))
+            CMTimebaseSetRate(timebase, rate: 1.0)
+            layer.controlTimebase = timebase
+        }
         container.layer.addSublayer(layer)
-        window.addSubview(container)
+        window.insertSubview(container, at: 0)
 
         let source = AVPictureInPictureController.ContentSource(
             sampleBufferDisplayLayer: layer,
@@ -1004,13 +1023,7 @@ private final class PictureInPictureKeepAlive: NSObject,
         controller.delegate = self
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         controller.requiresLinearPlayback = true
-        let controlsSel = NSSelectorFromString(["setControls", "Style:"].joined())
-        if controller.responds(to: controlsSel),
-           let method = class_getInstanceMethod(type(of: controller), controlsSel) {
-            typealias SetControlsIMP = @convention(c) (AnyObject, Selector, Int) -> Void
-            let imp = unsafeBitCast(method_getImplementation(method), to: SetControlsIMP.self)
-            imp(controller, controlsSel, 1)
-        }
+        Self.configureHiddenPresentation(for: controller)
 
         hostView = container
         displayLayer = layer
@@ -1021,7 +1034,127 @@ private final class PictureInPictureKeepAlive: NSObject,
         frameTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.enqueueBlankFrame() }
         }
-        VoiceDebugLog.info("Recorder", "PiP keep-alive armed (autoStartFromInline=true)")
+        VoiceDebugLog.info("Recorder", "PiP keep-alive armed (hidden presentation)")
+    }
+
+    private static func objectIvar(named name: String, on object: AnyObject) -> AnyObject? {
+        var cls: AnyClass? = type(of: object)
+        while let current = cls, current != NSObject.self {
+            if let ivar = class_getInstanceVariable(current, name) {
+                let enc = ivar_getTypeEncoding(ivar).map { String(cString: $0) } ?? ""
+                if enc.hasPrefix("@") {
+                    return object_getIvar(object, ivar) as AnyObject?
+                }
+                return nil
+            }
+            cls = class_getSuperclass(current)
+        }
+        return nil
+    }
+
+    private static func installAdapterClassHooksIfNeeded() {
+        guard !adapterHooksInstalled else { return }
+        adapterHooksInstalled = true
+
+        let adapterClsName = ["AVPictureInPicture", "PlatformAdapter"].joined()
+        guard let adapterCls = NSClassFromString(adapterClsName) else { return }
+
+        // 1. pictureInPictureProxyContentType: -> 6 for marked adapter
+        let contentTypeSel = NSSelectorFromString(["pictureInPictureProxy", "ContentType:"].joined())
+        if let method = class_getInstanceMethod(adapterCls, contentTypeSel) {
+            typealias OrigIMP = @convention(c) (AnyObject, Selector, AnyObject?) -> Int64
+            let orig = unsafeBitCast(method_getImplementation(method), to: OrigIMP.self)
+            let block: @convention(block) (AnyObject, AnyObject?) -> Int64 = { obj, proxy in
+                if Self.markedAdapters.contains(obj) { return 6 }
+                return orig(obj, contentTypeSel, proxy)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(block))
+        } else {
+            let block: @convention(block) (AnyObject, AnyObject?) -> Int64 = { obj, _ in
+                Self.markedAdapters.contains(obj) ? 6 : 4
+            }
+            class_addMethod(adapterCls, contentTypeSel, imp_implementationWithBlock(block), "q@:@")
+        }
+
+        // 2. _proxyControlsStyle -> 5 for marked adapter
+        let controlsSel = NSSelectorFromString(["_proxy", "ControlsStyle"].joined())
+        if let method = class_getInstanceMethod(adapterCls, controlsSel) {
+            typealias OrigIMP = @convention(c) (AnyObject, Selector) -> Int64
+            let orig = unsafeBitCast(method_getImplementation(method), to: OrigIMP.self)
+            let block: @convention(block) (AnyObject) -> Int64 = { obj in
+                if Self.markedAdapters.contains(obj) { return 5 }
+                return orig(obj, controlsSel)
+            }
+            method_setImplementation(method, imp_implementationWithBlock(block))
+        }
+    }
+
+    private static func configureHiddenPresentation(for controller: AVPictureInPictureController) {
+        let adapterKey = ["_platform", "Adapter"].joined()
+        guard let adapter = objectIvar(named: adapterKey, on: controller) else {
+            // Fallback: controlsStyle = 1
+            let controlsSel = NSSelectorFromString(["setControls", "Style:"].joined())
+            if controller.responds(to: controlsSel),
+               let method = class_getInstanceMethod(type(of: controller), controlsSel) {
+                typealias SetControlsIMP = @convention(c) (AnyObject, Selector, Int) -> Void
+                unsafeBitCast(method_getImplementation(method), to: SetControlsIMP.self)(controller, controlsSel, 1)
+            }
+            return
+        }
+
+        markedAdapters.add(adapter)
+
+        // Hook _updateProxyPlaybackState on adapter's runtime class
+        let adapterClassName = NSStringFromClass(type(of: adapter))
+        if !updateStateHookedClasses.contains(adapterClassName) {
+            updateStateHookedClasses.insert(adapterClassName)
+            let updateSel = NSSelectorFromString(["_updateProxy", "PlaybackState"].joined())
+            if let method = class_getInstanceMethod(type(of: adapter), updateSel) {
+                typealias OrigIMP = @convention(c) (AnyObject, Selector) -> Void
+                let orig = unsafeBitCast(method_getImplementation(method), to: OrigIMP.self)
+                let refreshSel = NSSelectorFromString(["_updatePlaybackState", "ContentTypeIfNeeded"].joined())
+                let proxyKey = ["_pegasus", "Proxy"].joined()
+                let block: @convention(block) (AnyObject) -> Void = { obj in
+                    orig(obj, updateSel)
+                    guard Self.markedAdapters.contains(obj),
+                          let proxy = Self.objectIvar(named: proxyKey, on: obj) as? NSObject,
+                          proxy.responds(to: refreshSel),
+                          let m = class_getInstanceMethod(type(of: proxy), refreshSel) else { return }
+                    typealias VoidIMP = @convention(c) (AnyObject, Selector) -> Void
+                    unsafeBitCast(method_getImplementation(m), to: VoidIMP.self)(proxy, refreshSel)
+                }
+                method_setImplementation(method, imp_implementationWithBlock(block))
+            }
+        }
+
+        // Resolve _pegasusProxy -> playbackState and force contentType = 6
+        let proxyKey = ["_pegasus", "Proxy"].joined()
+        if let proxy = objectIvar(named: proxyKey, on: adapter) as? NSObject {
+            let stateObj: AnyObject? = objectIvar(named: ["_playback", "State"].joined(), on: proxy)
+                ?? (proxy.responds(to: NSSelectorFromString("playbackState"))
+                    ? proxy.perform(NSSelectorFromString("playbackState"))?.takeUnretainedValue()
+                    : nil)
+            if let state = stateObj {
+                markedPlaybackStates.add(state)
+                let stateClassName = NSStringFromClass(type(of: state))
+                let setContentTypeSel = NSSelectorFromString(["setContent", "Type:"].joined())
+                if !contentTypeHookedClasses.contains(stateClassName),
+                   let method = class_getInstanceMethod(type(of: state), setContentTypeSel) {
+                    contentTypeHookedClasses.insert(stateClassName)
+                    typealias OrigIMP = @convention(c) (AnyObject, Selector, Int64) -> Void
+                    let orig = unsafeBitCast(method_getImplementation(method), to: OrigIMP.self)
+                    let block: @convention(block) (AnyObject, Int64) -> Void = { obj, value in
+                        let effective: Int64 = Self.markedPlaybackStates.contains(obj) ? 6 : value
+                        orig(obj, setContentTypeSel, effective)
+                    }
+                    method_setImplementation(method, imp_implementationWithBlock(block))
+                }
+                if let method = class_getInstanceMethod(type(of: state), setContentTypeSel) {
+                    typealias SetIMP = @convention(c) (AnyObject, Selector, Int64) -> Void
+                    unsafeBitCast(method_getImplementation(method), to: SetIMP.self)(state, setContentTypeSel, 6)
+                }
+            }
+        }
     }
 
     func stop() {
@@ -1083,8 +1216,8 @@ private final class PictureInPictureKeepAlive: NSObject,
               let desc = formatDesc else { return nil }
 
         var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 1),
-            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
+            duration: .invalid,
+            presentationTimeStamp: .zero,
             decodeTimeStamp: .invalid
         )
         var sampleBuffer: CMSampleBuffer?
@@ -1094,8 +1227,17 @@ private final class PictureInPictureKeepAlive: NSObject,
             formatDescription: desc,
             sampleTiming: &timing,
             sampleBufferOut: &sampleBuffer
-        ) == noErr else { return nil }
-        return sampleBuffer
+        ) == noErr, let readyBuffer = sampleBuffer else { return nil }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(readyBuffer, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
+        }
+        return readyBuffer
     }
 
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
