@@ -51,7 +51,7 @@ enum StandbyAudioStrategy: String, CaseIterable, Identifiable {
     static var current: StandbyAudioStrategy {
         get {
             guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
-                  let value = StandbyAudioStrategy(rawValue: raw) else { return .engineInputMute }
+                  let value = StandbyAudioStrategy(rawValue: raw) else { return .engineAlwaysOn }
             return value
         }
         set {
@@ -559,11 +559,13 @@ final class VoiceRecorder: NSObject {
         try Task.checkCancellation()
         guard pendingStandby == request else { throw CancellationError() }
         guard granted else { throw VoiceRecorderError.permissionDenied }
-        let strategy: StandbyAudioStrategy = .engineInputMute
+        let strategy: StandbyAudioStrategy = .engineAlwaysOn
         activeStrategy = strategy
         do {
             try activateAudio(forStandby: true)
-            try ensureKeepAlivePlayer()
+            if strategy != .engineAlwaysOn {
+                try ensureKeepAlivePlayer()
+            }
             switch strategy {
             case .engineInputMute, .engineAlwaysOn:
                 if #available(iOS 17.0, *) {
