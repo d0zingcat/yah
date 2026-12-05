@@ -9,6 +9,12 @@
 
 ## Unreleased
 
+## 2026-12-05
+
+### 0.1 (78)
+
+- 支持在 iOS 26.4+ 语音首次跳转后自动返回任意原 App：通过 ObjC `+load` 启用并监听键盘仲裁器状态（`Keyboard/ArbiterHook.m`），结合 `_hostPID` 传递宿主 App 标识并在主 App 启动待机后切回原 App。
+
 ## 2026-12-04
 
 ### 0.1 (74)

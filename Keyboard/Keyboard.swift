@@ -204,13 +204,32 @@ final class KeyboardController: UIInputViewController {
         return components.url ?? base
     }
 
-    /// Best-effort read of the host app's bundle ID (iOS 26.3 and earlier). Absent, null, or YaH-owned values are nil.
+    /// Best-effort read of the host app's bundle ID. Uses `_hostBundleID` on iOS <= 26.3 and
+    /// the `+load` arbiter `PID -> Bundle ID` cache on iOS 26.4+. Absent, null, or YaH-owned values are nil.
     private func hostBundleIDHint() -> String? {
         let key = "_hostBundleID"
-        guard let parent, parent.responds(to: NSSelectorFromString(key)),
-              let id = parent.value(forKey: key) as? String,
-              !id.isEmpty, !VoiceHandoff.ownsBundleIdentifier(id) else { return nil }
-        return id
+        if let parent, parent.responds(to: NSSelectorFromString(key)),
+           let id = parent.value(forKey: key) as? String,
+           !id.isEmpty, id != "<null>", !VoiceHandoff.ownsBundleIdentifier(id) {
+            return id
+        }
+        if let parent, let pid = (parent.value(forKey: "_hostPID") as? NSNumber)?.int32Value, pid > 0 {
+            if let cls = NSClassFromString("YahArbiterHostCache") as? NSObject.Type {
+                let lookupSel = NSSelectorFromString("bundleIDForPID:")
+                let summarySel = NSSelectorFromString("debugSummary")
+                let summary = cls.responds(to: summarySel)
+                    ? (cls.perform(summarySel)?.takeUnretainedValue() as? String ?? "nil")
+                    : "no_summary"
+                if cls.responds(to: lookupSel),
+                   let cached = cls.perform(lookupSel, with: NSNumber(value: pid))?.takeUnretainedValue() as? String,
+                   !cached.isEmpty, !VoiceHandoff.ownsBundleIdentifier(cached) {
+                    VoiceDebugLog.info("KB", "arbiter hit hostPID=\(pid) bundle=\(cached) (\(summary))")
+                    return cached
+                }
+                VoiceDebugLog.info("KB", "arbiter miss hostPID=\(pid) (\(summary))")
+            }
+        }
+        return nil
     }
 
     private func scheduleVoiceLaunchCheck() {
@@ -877,6 +896,12 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        if let cls = NSClassFromString("YahArbiterHostCache") as? NSObject.Type {
+            let sel = NSSelectorFromString("activateArbiterCheck")
+            if cls.responds(to: sel) {
+                _ = cls.perform(sel)
+            }
+        }
         InputStatisticsStore.setSharedSyncEnabled(true)
         InputStatisticsStore.syncPendingToShared()
         CrashDiagnostics.markActive()
@@ -2991,4 +3016,5 @@ private final class LetterButton: PreviewKeyButton {
         neighbourPoint = closest.flatMap { $0.distance < 1 ? $0.beyond : nil }
         return super.beginTracking(touch, with: event)
     }
+}
 }
