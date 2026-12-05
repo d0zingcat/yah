@@ -4,9 +4,34 @@ import Security
 struct VoiceConfiguration: Codable, Equatable {
     enum Provider: String, Codable, CaseIterable, Identifiable {
         case elevenLabs
+        case openAI
 
         var id: String { rawValue }
-        var displayName: String { "ElevenLabs" }
+
+        var displayName: String {
+            switch self {
+            case .elevenLabs: "ElevenLabs"
+            case .openAI: "OpenAI"
+            }
+        }
+
+        var defaultEndpoint: String {
+            switch self {
+            case .elevenLabs: "https://api.elevenlabs.io/v1/speech-to-text"
+            case .openAI: "https://api.openai.com/v1/audio/transcriptions"
+            }
+        }
+
+        var defaultModel: String {
+            switch self {
+            case .elevenLabs: "scribe_v3"
+            case .openAI: "gpt-4o-transcribe"
+            }
+        }
+
+        var apiKeyPlaceholder: String {
+            "\(displayName) API Key"
+        }
     }
 
     var provider: Provider
@@ -19,14 +44,28 @@ struct VoiceConfiguration: Codable, Equatable {
     static let defaults = VoiceConfiguration(
         provider: .elevenLabs,
         apiKey: "",
-        endpoint: "https://api.elevenlabs.io/v1/speech-to-text",
-        model: "scribe_v3",
+        endpoint: Provider.elevenLabs.defaultEndpoint,
+        model: Provider.elevenLabs.defaultModel,
         language: "zh",
         polishTranscript: false
     )
 
     var supportsTranscriptCleanup: Bool {
-        ["scribe_v3", "scribe_v2", "scribe_v2_medical"].contains(model)
+        provider == .elevenLabs && ["scribe_v3", "scribe_v2", "scribe_v2_medical"].contains(model)
+    }
+
+    mutating func applyDefaults(for newProvider: Provider) {
+        let defaultEndpoints = Set(Provider.allCases.map(\.defaultEndpoint))
+        let defaultModels = Set(Provider.allCases.map(\.defaultModel))
+        if endpoint.isEmpty || defaultEndpoints.contains(endpoint) {
+            endpoint = newProvider.defaultEndpoint
+        }
+        if model.isEmpty || defaultModels.contains(model) {
+            model = newProvider.defaultModel
+        }
+        if !supportsTranscriptCleanup {
+            polishTranscript = false
+        }
     }
 
     private init(provider: Provider, apiKey: String, endpoint: String, model: String, language: String, polishTranscript: Bool) {

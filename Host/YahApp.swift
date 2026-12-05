@@ -727,7 +727,10 @@ private struct VoiceSetupView: View {
                             Text(provider.displayName).tag(provider)
                         }
                     }
-                    SecureField("ElevenLabs API Key", text: $configuration.apiKey)
+                    .onChange(of: configuration.provider) { newProvider in
+                        configuration.applyDefaults(for: newProvider)
+                    }
+                    SecureField(configuration.provider.apiKeyPlaceholder, text: $configuration.apiKey)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     TextField(L10n.text("转写接口地址", "Transcription endpoint"), text: $configuration.endpoint)
@@ -1292,7 +1295,8 @@ private struct VoiceSetupView: View {
             return
         }
         guard !configuration.apiKey.isEmpty else {
-            failSave(.init("请输入 ElevenLabs API Key。", "Enter an ElevenLabs API key."))
+            let name = configuration.provider.displayName
+            failSave(.init("请输入 \(name) API Key。", "Enter your \(name) API key."))
             return
         }
         guard !configuration.model.isEmpty else {

@@ -11,6 +11,11 @@
 
 ## 2026-12-05
 
+### 0.2.0 (1)
+
+- 新增 OpenAI 语音转写服务商，默认支持 `gpt-4o-transcribe`（也可在模型栏切换为 `gpt-4o-mini-transcribe` 等兼容模型）。在「听写 → 语音服务」中切换服务商时会自动填充默认接口与模型。
+- 从本版本起采用 `x.y.z` 三段式版本号。
+
 ### 0.2 (2)
 
 - 将语音待机方案对齐为灵动岛常驻引擎模式（`.engineAlwaysOn`）：待机期间由 `AVAudioEngine` + `inputNode` 直接维持后台保活，不再调用 `setInputMuted` 或额外启动静默 `AVAudioPlayer`。
