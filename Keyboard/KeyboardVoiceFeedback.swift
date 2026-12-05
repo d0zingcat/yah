@@ -3,6 +3,7 @@ import UIKit
 
 struct KeyboardVoiceLink: View {
     let title: String
+    let isStandbyReady: Bool
     let onRequest: () -> URL?
     let onRejected: () -> Void
     @Environment(\.openURL) private var openURL
@@ -14,7 +15,7 @@ struct KeyboardVoiceLink: View {
                 if !accepted { onRejected() }
             }
         } label: {
-            Label(title, systemImage: "mic.fill")
+            Label(title, systemImage: isStandbyReady ? "mic.fill" : "mic")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, 10)
@@ -25,6 +26,9 @@ struct KeyboardVoiceLink: View {
         .buttonStyle(.plain)
         .fixedSize()
         .accessibilityLabel(title)
+        .accessibilityValue(isStandbyReady
+            ? L10n.text("可直接后台录音", "Ready for direct dictation")
+            : L10n.text("需先切到主 App", "Will switch to YaH first"))
         .accessibilityIdentifier("keyboard-direct-voice")
     }
 }

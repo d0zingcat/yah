@@ -54,13 +54,33 @@ final class KeyboardController: UIInputViewController {
         didSet { updateVoiceVisibility() }
     }
     private var voiceLaunchCheck: Task<Void, Never>?
+    private var isVoiceStandbyReady = false
+    private weak var spaceMicKey: UIButton?
     private lazy var voiceLink = UIHostingController(rootView: makeVoiceLink())
     private var displayLocale: Locale?
 
     private func makeVoiceLink() -> KeyboardVoiceLink {
         KeyboardVoiceLink(title: L10n.text("语音输入", "Dictation"),
+                          isStandbyReady: isVoiceStandbyReady,
                           onRequest: { [weak self] in self?.requestVoiceURL() },
                           onRejected: { [weak self] in self?.showLaunchFallback() })
+    }
+
+    private func voiceMicImage(pointSize: CGFloat = 17) -> UIImage? {
+        UIImage(
+            systemName: isVoiceStandbyReady ? "mic.fill" : "mic",
+            withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize)
+        )
+    }
+
+    private func updateVoiceStandbyIndicator(ready: Bool) {
+        guard isVoiceStandbyReady != ready else { return }
+        isVoiceStandbyReady = ready
+        voiceLink.rootView = makeVoiceLink()
+        spaceMicKey?.configuration?.image = voiceMicImage()
+        if !settingsPanel.isHidden {
+            refreshSettingsPanel()
+        }
     }
 
     @discardableResult
@@ -805,6 +825,8 @@ final class KeyboardController: UIInputViewController {
         let showVoicePanel = document != nil && textDocumentProxy.isSecureTextEntry != true
             && (ownsStarting || visibleSession != nil || ownsWaiting)
 
+        updateVoiceStandbyIndicator(ready: standby != nil && endingStandby?.id != standby?.id)
+
         voiceStatus.text = status
         voiceStatus.isHidden = status == nil || showVoicePanel
         updateVoiceVisibility()
@@ -1427,8 +1449,11 @@ final class KeyboardController: UIInputViewController {
         space.accessibilityLabel = L10n.text("空格", "Space")
         space.accessibilityHint = L10n.text("长按开始语音转文字", "Touch and hold to start dictation")
         if layout == .compact && page == .letters && !nineKeys {
-            space.configuration?.image = UIImage(systemName: "mic", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
+            space.configuration?.image = voiceMicImage()
             space.configuration?.baseForegroundColor = .secondaryLabel
+            spaceMicKey = space
+        } else {
+            spaceMicKey = nil
         }
         let drag = UILongPressGestureRecognizer(target: self, action: #selector(moveCursor(_:)))
         drag.delegate = self
@@ -2427,7 +2452,7 @@ private final class KeyboardSettingsPanel: UIView {
             makeTile(icon: "sparkles", title: L10n.text("按上文选词", "Context Ranking"), subtitle: state.contextualEnabled ? L10n.text("已开启", "On") : L10n.text("已关闭", "Off"), active: state.contextualEnabled) { [weak self] in
                 self?.onToggleContextual?()
             },
-            makeTile(icon: "mic.fill", title: L10n.text("语音工具", "Dictation"), subtitle: state.hasStandby ? L10n.text("待机中", "Standby") : L10n.text("语音输入", "Dictation"), active: state.hasStandby) { [weak self] in
+            makeTile(icon: state.hasStandby && !state.endingStandby ? "mic.fill" : "mic", title: L10n.text("语音工具", "Dictation"), subtitle: state.hasStandby ? L10n.text("待机中", "Standby") : L10n.text("语音输入", "Dictation"), active: state.hasStandby) { [weak self] in
                 guard let self else { return }
                 if state.hasStandby || state.hasUninsertedVoice {
                     navigate(to: .voice)
@@ -2532,7 +2557,7 @@ private final class KeyboardSettingsPanel: UIView {
     }
 
     private func renderVoice(_ state: State) {
-        let startBtn = makeActionChip(title: L10n.text("开始语音输入", "Start Dictation"), icon: "mic.fill", active: true) { [weak self] in
+        let startBtn = makeActionChip(title: L10n.text("开始语音输入", "Start Dictation"), icon: state.hasStandby && !state.endingStandby ? "mic.fill" : "mic", active: true) { [weak self] in
             self?.onStartVoice?()
         }
         startBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
