@@ -13,7 +13,7 @@ struct VoiceLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: VoiceStandbyAttributes.self) { context in
             HStack {
-                microphone
+                leadingIcon(context.state)
                 status(context.state)
                 Spacer()
                 actions(context)
@@ -23,11 +23,11 @@ struct VoiceLiveActivityWidget: Widget {
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.leading) { microphone }
+                DynamicIslandExpandedRegion(.leading) { leadingIcon(context.state) }
                 DynamicIslandExpandedRegion(.trailing) { status(context.state) }
                 DynamicIslandExpandedRegion(.bottom) { actions(context) }
             } compactLeading: {
-                microphone
+                leadingIcon(context.state)
             } compactTrailing: {
                 compactStatus(context.state)
             } minimal: {
@@ -36,17 +36,29 @@ struct VoiceLiveActivityWidget: Widget {
         }
     }
 
-    private var microphone: some View {
-        Image(systemName: "mic.circle.fill")
-            .foregroundStyle(.blue)
-            .accessibilityLabel(L10n.text("YaH 语音", "YaH Dictation"))
+    @ViewBuilder
+    private func leadingIcon(_ state: VoiceStandbyAttributes.ContentState) -> some View {
+        switch state.phase {
+        case .listening:
+            Image(systemName: "mic.circle.fill")
+                .foregroundStyle(.blue)
+                .accessibilityLabel(L10n.text("YaH 语音", "YaH Dictation"))
+        case .transcribing:
+            Image(systemName: "ellipsis.circle.fill")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(L10n.text("正在转写", "Transcribing"))
+        case .standby:
+            Image(systemName: "circle.dotted")
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(L10n.text("语音待机", "Dictation Standby"))
+        }
     }
 
     private func minimalActivity(_ state: VoiceStandbyAttributes.ContentState) -> some View {
         ZStack {
-            Circle().fill(.blue)
-            Image(systemName: state.phase == .listening ? "waveform" : "mic.fill")
-                .font(.system(size: 11, weight: .semibold))
+            Circle().fill(state.phase == .listening ? .blue : .secondary.opacity(0.35))
+            Image(systemName: state.phase == .listening ? "waveform" : (state.phase == .transcribing ? "ellipsis" : "circle.fill"))
+                .font(.system(size: state.phase == .standby ? 6 : 11, weight: .semibold))
                 .foregroundStyle(.white)
         }
         .frame(width: 22, height: 22)
