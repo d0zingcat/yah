@@ -990,7 +990,7 @@ private final class PictureInPictureKeepAlive: NSObject,
 
         Self.installAdapterClassHooksIfNeeded()
 
-        let container = UIView(frame: CGRect(x: window.bounds.width - 369, y: 0, width: 369, height: 208))
+        let container = UIView(frame: CGRect(x: window.bounds.width - 369, y: -207, width: 369, height: 207))
         container.alpha = 1
         container.isOpaque = false
         container.backgroundColor = .clear
@@ -1031,10 +1031,23 @@ private final class PictureInPictureKeepAlive: NSObject,
         isActive = true
 
         enqueueBlankFrame()
-        frameTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.enqueueBlankFrame() }
+        frameTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.recoverIfFailed() }
         }
         VoiceDebugLog.info("Recorder", "PiP keep-alive armed (hidden presentation)")
+    }
+
+    private func recoverIfFailed() {
+        guard let layer = displayLayer else { return }
+        let failed: Bool
+        if #available(iOS 17.0, *) {
+            failed = layer.sampleBufferRenderer.status == .failed
+        } else {
+            failed = layer.status == .failed
+        }
+        if failed {
+            enqueueBlankFrame()
+        }
     }
 
     private static func objectIvar(named name: String, on object: AnyObject) -> AnyObject? {
