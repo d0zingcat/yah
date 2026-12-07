@@ -54,6 +54,8 @@ private struct YahRootView: View {
     private var interfaceLanguage = L10n.Language.system
     @AppStorage("pinyinTypoCorrection", store: UserDefaults(suiteName: "group.local.yah.voice"))
     private var pinyinTypoCorrection = false
+    @AppStorage("flickSymbols", store: UserDefaults(suiteName: "group.local.yah.voice"))
+    private var flickSymbols = true
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @State private var keyboardActivated = false
     @State private var selectedTab = Destination.typing
@@ -167,6 +169,12 @@ private struct YahRootView: View {
                         .accessibilityIdentifier("pinyin-typo-correction-toggle")
                 } footer: {
                     Text(L10n.text("开启后，全拼盲打误触相邻键位时自动尝试纠错（实验性）。", "Automatically corrects adjacent-key typos in Full Pinyin (experimental)."))
+                }
+                Section {
+                    Toggle(L10n.text("上滑输入数字符号", "Swipe-Up Number & Symbol Input"), isOn: $flickSymbols)
+                        .accessibilityIdentifier("flick-symbols-toggle")
+                } footer: {
+                    Text(L10n.text("在字母键上显示提示字符，并支持上滑输入。关闭后上滑不再输入符号。", "Shows hint characters on keys and lets you swipe up to type them. When off, swiping up no longer types symbols."))
                 }
                 Section {
                     NavigationLink(L10n.text("查看键盘启用引导", "View keyboard setup guide")) {

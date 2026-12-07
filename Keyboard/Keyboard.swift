@@ -930,6 +930,11 @@ final class KeyboardController: UIInputViewController {
         isDiagnosticsActive = true
         resetTransientInteractionState()
         if refreshDisplayLanguage() { rebuild() }
+        let sharedFlickSymbols = KeyboardAppearance.savedFlickSymbols
+        if sharedFlickSymbols != appearance.flickSymbols {
+            appearance.flickSymbols = sharedFlickSymbols
+            rebuild()
+        }
         lastDeliveryLookup = nil
         voiceRefresh.start()
         let sharedDefaults = UserDefaults(suiteName: Self.appGroupSuite)
@@ -2707,7 +2712,18 @@ private struct KeyboardAppearance {
         return Self(height: Level(rawValue: defaults.integer(forKey: "keyboardAppearance.height")) ?? .standard,
                     font: Level(rawValue: defaults.integer(forKey: "keyboardAppearance.font")) ?? .standard,
                     haptics: defaults.bool(forKey: "keyboardAppearance.haptics"),
-                    flickSymbols: defaults.object(forKey: "keyboardAppearance.flickSymbols") as? Bool ?? true)
+                    flickSymbols: savedFlickSymbols)
+    }
+
+    private static let flickSymbolsKey = "flickSymbols"
+    private static let legacyFlickSymbolsKey = "keyboardAppearance.flickSymbols"
+
+    // The App Group value is the source of truth; fall back to the legacy keyboard-only value once.
+    static var savedFlickSymbols: Bool {
+        if let shared = UserDefaults(suiteName: "group.local.yah.voice")?.object(forKey: flickSymbolsKey) as? Bool {
+            return shared
+        }
+        return UserDefaults.standard.object(forKey: legacyFlickSymbolsKey) as? Bool ?? true
     }
 
     func save() {
@@ -2715,7 +2731,8 @@ private struct KeyboardAppearance {
         defaults.set(height.rawValue, forKey: "keyboardAppearance.height")
         defaults.set(font.rawValue, forKey: "keyboardAppearance.font")
         defaults.set(haptics, forKey: "keyboardAppearance.haptics")
-        defaults.set(flickSymbols, forKey: "keyboardAppearance.flickSymbols")
+        defaults.removeObject(forKey: Self.legacyFlickSymbolsKey)
+        UserDefaults(suiteName: "group.local.yah.voice")?.set(flickSymbols, forKey: Self.flickSymbolsKey)
     }
 }
 
