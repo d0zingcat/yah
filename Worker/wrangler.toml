@@ -1,0 +1,30 @@
+name = "yah-voice"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Secrets (never commit values). Set with:
+#   wrangler secret put ELEVENLABS_API_KEY
+#   wrangler secret put TOKEN_SECRET
+
+[vars]
+APPLE_TEAM_ID = "8ZT5SZDD42"
+BUNDLE_ID = "dev.d0zingcat.yah"
+DEVICE_DAILY_SECONDS = "600"
+GLOBAL_DAILY_SECONDS = "36000"
+MAX_AUDIO_BYTES = "10485760"
+# "production" for App Store/TestFlight builds, "development" for Xcode debug builds.
+APP_ATTEST_ENV = "production"
+# Only honored when APP_ATTEST_ENV = "development". Lets the simulator send X-Dev-Device.
+DEV_BYPASS = "false"
+
+[[kv_namespaces]]
+binding = "STATE_KV"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+[[durable_objects.bindings]]
+name = "USAGE"
+class_name = "UsageCounter"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UsageCounter"]

@@ -1,10 +1,32 @@
 import Foundation
 import Security
 
+/// Settings for YaH's own transcription proxy (the Cloudflare Worker in `Worker/`).
+enum YahHostedConfig {
+    /// Placeholder: the owner replaces this with the deployed Worker URL.
+    static let workerBaseURL = "https://yah-voice.example.workers.dev"
+    static let model = "scribe_v3"
+    static let consentDefaultsKey = "hostedTranscriptionConsent"
+}
+
+/// Explicit user consent to upload audio to YaH's server, stored in the App Group defaults.
+enum HostedConsent {
+    static let suiteName = "group.local.yah.voice"
+
+    static func isGranted(defaults: UserDefaults? = UserDefaults(suiteName: suiteName)) -> Bool {
+        defaults?.bool(forKey: YahHostedConfig.consentDefaultsKey) ?? false
+    }
+
+    static func setGranted(_ granted: Bool, defaults: UserDefaults? = UserDefaults(suiteName: suiteName)) {
+        defaults?.set(granted, forKey: YahHostedConfig.consentDefaultsKey)
+    }
+}
+
 struct VoiceConfiguration: Codable, Equatable {
     enum Provider: String, Codable, CaseIterable, Identifiable {
         case elevenLabs
         case openAI
+        case yahHosted
 
         var id: String { rawValue }
 
@@ -12,13 +34,17 @@ struct VoiceConfiguration: Codable, Equatable {
             switch self {
             case .elevenLabs: "ElevenLabs"
             case .openAI: "OpenAI"
+            case .yahHosted: L10n.text("YaH 托管（无需 API Key）", "YaH Hosted (no API key)")
             }
         }
+
+        var requiresAPIKey: Bool { self != .yahHosted }
 
         var defaultEndpoint: String {
             switch self {
             case .elevenLabs: "https://api.elevenlabs.io/v1/speech-to-text"
             case .openAI: "https://api.openai.com/v1/audio/transcriptions"
+            case .yahHosted: YahHostedConfig.workerBaseURL
             }
         }
 
@@ -26,6 +52,7 @@ struct VoiceConfiguration: Codable, Equatable {
             switch self {
             case .elevenLabs: "scribe_v3"
             case .openAI: "gpt-transcribe"
+            case .yahHosted: YahHostedConfig.model
             }
         }
 
@@ -91,7 +118,7 @@ struct VoiceConfiguration: Codable, Equatable {
     )
 
     var supportsTranscriptCleanup: Bool {
-        provider == .elevenLabs && ["scribe_v3", "scribe_v2", "scribe_v2_medical"].contains(model)
+        (provider == .elevenLabs || provider == .yahHosted) && ["scribe_v3", "scribe_v2", "scribe_v2_medical"].contains(model)
     }
 
     mutating func switchProvider(to newProvider: Provider) {
@@ -101,7 +128,7 @@ struct VoiceConfiguration: Codable, Equatable {
             profiles[provider.rawValue] = .defaults(for: provider, language: currentLanguage)
         }
         var target = profiles[newProvider.rawValue] ?? .defaults(for: newProvider, language: currentLanguage)
-        if newProvider != .elevenLabs {
+        if newProvider != .elevenLabs && newProvider != .yahHosted {
             target.polishTranscript = false
         }
         provider = newProvider
@@ -151,6 +178,8 @@ struct VoiceConfiguration: Codable, Equatable {
         self.provider = decodedProvider
         self.profiles = decodedProfiles
     }
+
+    var isHosted: Bool { provider == .yahHosted }
 
     var hasValidEndpoint: Bool {
         guard let url = URL(string: endpoint) else { return false }
@@ -223,6 +252,11 @@ enum VoiceConfigurationStore {
     }
 
     private static func baseQuery() throws -> [String: Any] {
+        try keychainQuery(service: service, account: "voice")
+    }
+
+    /// Generic-password query in the shared access group, reused by other YaH keychain items.
+    static func keychainQuery(service: String, account: String) throws -> [String: Any] {
         guard let configuredGroup = Bundle.main.object(
             forInfoDictionaryKey: "YahKeychainAccessGroup"
         ) as? String,
@@ -233,7 +267,7 @@ enum VoiceConfigurationStore {
         return [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: "voice",
+            kSecAttrAccount as String: account,
             kSecAttrAccessGroup as String: configuredGroup
         ]
     }
