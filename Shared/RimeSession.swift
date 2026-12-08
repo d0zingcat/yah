@@ -47,7 +47,9 @@ final class YahRimeSession {
     private static var directory: URL?
     private static var lease: Int32 = -1
     private static var didSetup = false
+    private(set) static var generation: UInt64 = 0
     private static let sessions = NSHashTable<YahRimeSession>.weakObjects()
+    private var appliedOutputForm: RimeOutputForm?
 
     // All callers are keyboard / input-method controllers on the main thread.
     static func configure(community: URL? = nil) -> Bool {
@@ -99,8 +101,10 @@ final class YahRimeSession {
             }
         }
         directory = data
+        generation &+= 1
         for session in active {
             session.id = api.create_session()
+            session.appliedOutputForm = nil
             guard session.id != 0 else { continue }
             if !api.select_schema(session.id, session.selectedSchema) {
                 _ = session.useSchema("rime_ice")
@@ -199,13 +203,15 @@ final class YahRimeSession {
     func useSchema(_ name: String) -> Bool {
         guard id != 0, Self.api.select_schema(id, name) else { return false }
         selectedSchema = name
+        appliedOutputForm = nil
         setOutputForm(outputForm)
         return true
     }
 
     func setOutputForm(_ form: RimeOutputForm) {
         outputForm = form
-        guard id != 0 else { return }
+        guard id != 0, appliedOutputForm != form else { return }
+        appliedOutputForm = form
         // Imported schemas supply their own OpenCC data and retain the historical switch.
         if Self.lease >= 0 {
             Self.api.set_option(id, "traditionalization", form != .simplified)

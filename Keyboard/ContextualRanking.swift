@@ -21,11 +21,16 @@ private struct ContextVectors {
         count = Int(rows)
     }
 
-    func vector(for word: String) -> [Double]? {
-        let text = Array(word.utf8)
-        guard !text.isEmpty, text.count <= 12 else { return nil }
+    struct VectorRef {
+        let offset: Int
+        let inverseNorm: Double
+    }
+
+    func vector(for word: String) -> VectorRef? {
+        let utf8Count = word.utf8.count
+        guard utf8Count > 0, utf8Count <= 12 else { return nil }
         var hash: UInt64 = 14695981039346656037
-        for byte in text { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
+        for byte in word.utf8 { hash = (hash ^ UInt64(byte)) &* 1099511628211 }
         return image.withUnsafeBytes { bytes in
             func key(at row: Int) -> UInt64 {
                 UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 16 + row * Self.rowSize,
@@ -38,11 +43,28 @@ private struct ContextVectors {
             }
             guard low < count, key(at: low) == hash else { return nil }
             let start = 16 + low * Self.rowSize + 8
-            guard bytes[start..<(start + text.count)].elementsEqual(text),
-                  text.count == 12 || bytes[start + text.count] == 0 else { return nil }
-            let components = bytes[(start + 12)..<(start + 76)].map { Double(Int8(bitPattern: $0)) }
-            let length = sqrt(components.reduce(0) { $0 + $1 * $1 })
-            return length > 0 ? components.map { $0 / length } : nil
+            guard bytes[start..<(start + utf8Count)].elementsEqual(word.utf8),
+                  utf8Count == 12 || bytes[start + utf8Count] == 0 else { return nil }
+            let componentsStart = start + 12
+            var sumSq: Int32 = 0
+            for i in 0..<64 {
+                let value = Int32(Int8(bitPattern: bytes[componentsStart + i]))
+                sumSq += value * value
+            }
+            guard sumSq > 0 else { return nil }
+            return VectorRef(offset: componentsStart, inverseNorm: 1.0 / sqrt(Double(sumSq)))
+        }
+    }
+
+    func similarity(_ a: VectorRef, _ b: VectorRef) -> Double {
+        image.withUnsafeBytes { bytes in
+            var dot: Int32 = 0
+            for i in 0..<64 {
+                let lhs = Int32(Int8(bitPattern: bytes[a.offset + i]))
+                let rhs = Int32(Int8(bitPattern: bytes[b.offset + i]))
+                dot += lhs * rhs
+            }
+            return Double(dot) * a.inverseNorm * b.inverseNorm
         }
     }
 }
@@ -119,14 +141,14 @@ final class ContextualRanking {
               let defaultVector = model.vector(for: choices[0]) else { return nil }
 
         tokenizer.string = prefix
-        let words = tokenizer.tokens(for: prefix.startIndex..<prefix.endIndex).compactMap { range -> [Double]? in
+        let words = tokenizer.tokens(for: prefix.startIndex..<prefix.endIndex).compactMap { range -> ContextVectors.VectorRef? in
             let word = String(prefix[range])
             return word.count >= 2 ? model.vector(for: word) : nil
         }
         tokenizer.string = nil
         guard !words.isEmpty else { return nil }
-        func similarities(_ vector: [Double]) -> [Double] {
-            words.map { word in zip(word, vector).reduce(0) { $0 + $1.0 * $1.1 } }
+        func similarities(_ vector: ContextVectors.VectorRef) -> [Double] {
+            words.map { model.similarity($0, vector) }
         }
         func recencyWeightedScore(_ similarities: [Double]) -> Double? {
             guard similarities.count == words.count else { return nil }

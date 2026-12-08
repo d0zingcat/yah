@@ -66,11 +66,11 @@ final class KeyboardController: UIInputViewController {
                           onRejected: { [weak self] in self?.showLaunchFallback() })
     }
 
-    private func voiceMicImage(pointSize: CGFloat = 17) -> UIImage? {
-        UIImage(
-            systemName: isVoiceStandbyReady ? "mic.fill" : "mic",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: pointSize)
-        )
+    private static let micImage = UIImage(systemName: "mic", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
+    private static let micFillImage = UIImage(systemName: "mic.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
+
+    private func voiceMicImage() -> UIImage? {
+        isVoiceStandbyReady ? Self.micFillImage : Self.micImage
     }
 
     private func updateVoiceStandbyIndicator(ready: Bool) {
@@ -335,12 +335,16 @@ final class KeyboardController: UIInputViewController {
         updateSettingsToggle()
     }
 
+    private static let settingsOpenImage = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+    private static let settingsClosedImage = UIImage(systemName: "square.grid.2x2", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+    private static let candidatesClosedImage = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+    private static let candidatesOpenImage = UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+
     private func updateSettingsToggle() {
         settingsButton.isHidden = !composition.spelling.isEmpty
         let open = !settingsPanel.isHidden
         settingsButton.accessibilityLabel = open ? L10n.text("收起设置", "Close Settings") : L10n.text("键盘设置", "Keyboard Settings")
-        let symbol = UIImage.SymbolConfiguration(pointSize: 16, weight: .medium)
-        settingsButton.setImage(UIImage(systemName: open ? "chevron.down" : "square.grid.2x2", withConfiguration: symbol), for: .normal)
+        settingsButton.setImage(open ? Self.settingsOpenImage : Self.settingsClosedImage, for: .normal)
         settingsButton.tintColor = open ? YahTheme.accentUIColor : .label
         updateQuickPunctuationVisibility()
     }
@@ -349,8 +353,7 @@ final class KeyboardController: UIInputViewController {
         expandCandidates.isHidden = composition.spelling.isEmpty
         let closed = candidatePanel.isHidden
         expandCandidates.accessibilityLabel = closed ? L10n.text("展开候选", "Expand Candidates") : L10n.text("收起候选", "Collapse Candidates")
-        let symbol = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
-        expandCandidates.setImage(UIImage(systemName: closed ? "chevron.down" : "chevron.up", withConfiguration: symbol), for: .normal)
+        expandCandidates.setImage(closed ? Self.candidatesClosedImage : Self.candidatesOpenImage, for: .normal)
         expandCandidates.tintColor = .secondaryLabel
     }
 
@@ -375,6 +378,7 @@ final class KeyboardController: UIInputViewController {
         }
     }
     private static let appGroupSuite = "group.local.yah.voice"
+    private static let sharedDefaults = L10n.sharedDefaults
     private static let pinyinTypoCorrectionKey = "pinyinTypoCorrection"
     private var activeRimeSchemaID: String?
     private var communityLibrary: CommunitySchemes?
@@ -382,7 +386,7 @@ final class KeyboardController: UIInputViewController {
     private var scheme = Scheme.full
 
     private var isPinyinTypoCorrectionEnabled: Bool {
-        UserDefaults(suiteName: Self.appGroupSuite)?.bool(forKey: Self.pinyinTypoCorrectionKey) ?? false
+        Self.sharedDefaults?.bool(forKey: Self.pinyinTypoCorrectionKey) ?? false
     }
 
     private func effectiveRimeSchemaID(for scheme: Scheme) -> String {
@@ -424,6 +428,15 @@ final class KeyboardController: UIInputViewController {
     private var englishShifted = false
     private weak var englishShiftKey: UIButton?
     private var englishLetterKeys: [(letter: Character, key: UIButton)] = []
+    private weak var chineseShiftKey: UIButton?
+    private var chineseLetterKeys: [(letter: Character, key: UIButton)] = []
+    private var candidateButtonPool: [CandidateStripButton] = []
+    private struct FontCacheKey: Hashable {
+        let style: KeyStyle
+        let fontLevel: KeyboardAppearance.Level
+        let sizeCategory: UIContentSizeCategory
+    }
+    private var cachedKeyFonts: [FontCacheKey: UIFont] = [:]
     private var page: KeyPage = .letters
     private var shifted = false
     private var field: UIKeyboardType?
@@ -437,7 +450,7 @@ final class KeyboardController: UIInputViewController {
         isDiagnosticsActive = true
         VoiceDelivery.prune()
         if UserDefaults.standard.bool(forKey: Self.contextPreference) { enableContextualRanking() }
-        let sharedScheme = UserDefaults(suiteName: Self.appGroupSuite)?.string(forKey: "scheme")
+        let sharedScheme = Self.sharedDefaults?.string(forKey: "scheme")
         let initialScheme = (sharedScheme ?? UserDefaults.standard.string(forKey: "scheme"))
             .flatMap(Scheme.init(rawValue:)) ?? .full
         let initialSchemaID = effectiveRimeSchemaID(for: initialScheme)
@@ -608,7 +621,7 @@ final class KeyboardController: UIInputViewController {
         stack.addArrangedSubview(voicePanel)
 
         settingsPanel.isHidden = true
-        settingsPanel.onClose = { [weak self] in self?.closeSettings() }
+        settingsPanel.onAction = { [weak self] action in self?.handleSettingsAction(action) }
         stack.addArrangedSubview(settingsPanel)
 
         rows.axis = .vertical
@@ -929,6 +942,7 @@ final class KeyboardController: UIInputViewController {
         CrashDiagnostics.markActive()
         isDiagnosticsActive = true
         resetTransientInteractionState()
+        L10n.invalidateCache()
         if refreshDisplayLanguage() { rebuild() }
         let sharedFlickSymbols = KeyboardAppearance.savedFlickSymbols
         if sharedFlickSymbols != appearance.flickSymbols {
@@ -937,31 +951,19 @@ final class KeyboardController: UIInputViewController {
         }
         lastDeliveryLookup = nil
         voiceRefresh.start()
-        let sharedDefaults = UserDefaults(suiteName: Self.appGroupSuite)
+        let sharedDefaults = Self.sharedDefaults
         let sharedRevision = sharedDefaults?.integer(forKey: "schemeSelectionRevision") ?? 0
         if let shared = sharedDefaults?.string(forKey: "scheme"),
            sharedRevision != UserDefaults.standard.integer(forKey: "keyboardSharedSchemeRevision"),
-           let sharedChoice = Scheme(rawValue: shared) {
-            let targetSchema = effectiveRimeSchemaID(for: sharedChoice)
-            if YahRimeSession.configure(), composition.useSchema(targetSchema) {
-                scheme = sharedChoice
-                activeRimeSchemaID = targetSchema
-                communityID = nil
-                UserDefaults.standard.removeObject(forKey: "communitySchema")
-                UserDefaults.standard.set(sharedRevision, forKey: "keyboardSharedSchemeRevision")
-                composition.setOutputForm(outputForm)
-            }
+           let sharedChoice = Scheme(rawValue: shared),
+           switchToBuiltInScheme(sharedChoice) {
+            UserDefaults.standard.set(sharedRevision, forKey: "keyboardSharedSchemeRevision")
         }
         restoreCommunityScheme()
         if communityID == nil {
             let desiredSchema = effectiveRimeSchemaID(for: scheme)
-            if activeRimeSchemaID != desiredSchema,
-               YahRimeSession.configure(), composition.useSchema(desiredSchema) {
-                activeRimeSchemaID = desiredSchema
-                correctionSchemaID = nil
-                correctionCache.removeAll()
-                edgeTouches.removeAll()
-                composition.setOutputForm(outputForm)
+            if activeRimeSchemaID != desiredSchema {
+                _ = switchToBuiltInScheme(scheme)
             }
         }
         let previousSpelling = composition.spelling
@@ -983,7 +985,7 @@ final class KeyboardController: UIInputViewController {
         super.viewDidAppear(animated)
         isKeyboardVisible = true
         visibleSince = Date()
-        UserDefaults(suiteName: "group.local.yah.voice")?.set(true, forKey: "yahKeyboardWasActivated")
+        Self.sharedDefaults?.set(true, forKey: "yahKeyboardWasActivated")
         updateVoiceHandoff()
     }
 
@@ -1095,15 +1097,35 @@ final class KeyboardController: UIInputViewController {
         if let saved, latest?.schemes.contains(where: { $0.id == saved }) == true,
            activateCommunity(saved) { rebuild(); return }
         if communityID != nil || saved != nil {
-            let targetSchema = effectiveRimeSchemaID(for: scheme)
-            _ = YahRimeSession.configure()
-            _ = composition.useSchema(targetSchema)
-            activeRimeSchemaID = targetSchema
-            communityID = nil
-            composition.setOutputForm(outputForm)
-            UserDefaults.standard.removeObject(forKey: "communitySchema")
+            if !switchToBuiltInScheme(scheme) {
+                let targetSchema = effectiveRimeSchemaID(for: scheme)
+                activeRimeSchemaID = targetSchema
+                communityID = nil
+                composition.setOutputForm(outputForm)
+                UserDefaults.standard.removeObject(forKey: "communitySchema")
+            }
             rebuild()
         }
+    }
+
+    @discardableResult
+    private func switchToBuiltInScheme(_ target: Scheme, resetPage: Bool = false) -> Bool {
+        let targetSchema = effectiveRimeSchemaID(for: target)
+        guard YahRimeSession.configure(), composition.useSchema(targetSchema) else { return false }
+        scheme = target
+        activeRimeSchemaID = targetSchema
+        communityID = nil
+        UserDefaults.standard.removeObject(forKey: "communitySchema")
+        correctionSchemaID = nil
+        correctionCache.removeAll()
+        edgeTouches.removeAll()
+        if resetPage {
+            english = false
+            page = .letters
+            shifted = false
+        }
+        composition.setOutputForm(outputForm)
+        return true
     }
 
     private func activateCommunity(_ id: String) -> Bool {
@@ -1270,6 +1292,8 @@ final class KeyboardController: UIInputViewController {
         letterKeys.removeAll(keepingCapacity: true)
         englishLetterKeys.removeAll(keepingCapacity: true)
         englishShiftKey = nil
+        chineseLetterKeys.removeAll(keepingCapacity: true)
+        chineseShiftKey = nil
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         rebuildQuickPunctuation()
         var lines = keyLines()
@@ -1306,13 +1330,13 @@ final class KeyboardController: UIInputViewController {
                         $0.englishShiftOverride = !$0.englishShifted
                     } else {
                         $0.shifted.toggle()
-                        $0.rebuild()
+                        $0.refreshChineseShiftState()
                     }
                 }
                 shift.configuration?.title = nil
                 shift.accessibilityLabel = L10n.text("上档", "Shift")
                 shift.accessibilityIdentifier = "keyboard-shift"
-                if english { englishShiftKey = shift }
+                if english { englishShiftKey = shift } else if hasLetters { chineseShiftKey = shift }
                 setShiftAppearance(shift, active: shifted)
                 leading = shift
             } else if line == "asdfghjkl" && hasLetters && layout == .compact {
@@ -1341,25 +1365,32 @@ final class KeyboardController: UIInputViewController {
                     keysRow.addArrangedSubview(cap)
                     continue
                 }
-                if communityID == nil && !english && !shifted && !secureEntry && hasLetters && key.isLetter {
-                    let cap = letterButton(title: String(key), code: key)
+                if communityID == nil && !english && !secureEntry && hasLetters && key.isLetter {
+                    let value = shifted ? String(key).uppercased() : String(key)
+                    let cap = letterButton(title: value, code: key)
+                    chineseLetterKeys.append((key, cap))
                     addFlickSymbol(to: cap, letter: key)
                     keysRow.addArrangedSubview(cap)
                     continue
                 }
                 let value = shifted && hasLetters ? String(key).uppercased() : String(key)
                 let cap = button(value, style: .letter, previewsLetter: hasLetters && key.isLetter) { keyboard in
+                    let current = keyboard.shifted && hasLetters ? String(key).uppercased() : String(key)
                     // Password and other secure fields take every keystroke literally:
                     // pinyin composition and Rime lookups never run there.
                     if !keyboard.secureEntry, hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
-                        if let commit = keyboard.composition.appendCommunity(Character(value)) { keyboard.commitTypedText(commit) }
+                        if let commit = keyboard.composition.appendCommunity(Character(current)) { keyboard.commitTypedText(commit) }
                     } else if !keyboard.secureEntry, hasLetters && !keyboard.english && key.isLetter {
                         keyboard.composition.append(key)
                     } else {
-                        keyboard.insertLiteral(value)
+                        keyboard.insertLiteral(current)
                     }
-                    if keyboard.shifted { keyboard.shifted = false; keyboard.rebuild() }
+                    if keyboard.shifted {
+                        keyboard.shifted = false
+                        keyboard.refreshChineseShiftState()
+                    }
                 }
+                if hasLetters && key.isLetter { chineseLetterKeys.append((key, cap)) }
                 if hasLetters { addFlickSymbol(to: cap, letter: key) }
                 keysRow.addArrangedSubview(cap)
             }
@@ -1391,6 +1422,20 @@ final class KeyboardController: UIInputViewController {
     private func setShiftAppearance(_ key: UIButton, active: Bool) {
         key.configuration?.image = UIImage(systemName: active ? "shift.fill" : "shift")
         key.accessibilityTraits = active ? [.button, .selected] : .button
+    }
+
+    private func refreshChineseShiftState() {
+        guard !english, page == .letters, !nineKeys else { return }
+        if let chineseShiftKey {
+            let traits: UIAccessibilityTraits = shifted ? [.button, .selected] : .button
+            if chineseShiftKey.accessibilityTraits != traits {
+                setShiftAppearance(chineseShiftKey, active: shifted)
+            }
+        }
+        for (letter, key) in chineseLetterKeys {
+            let title = shifted ? String(letter).uppercased() : String(letter)
+            if key.configuration?.title != title { key.configuration?.title = title }
+        }
     }
 
     private var isCodeLikeASCIIField: Bool {
@@ -1547,7 +1592,24 @@ final class KeyboardController: UIInputViewController {
         cap.addAction(UIAction { [weak self, weak cap] _ in
             guard let self, let cap else { return }
             // A layout built before the field became secure must not start a composition.
-            if secureEntry { commitTypedText(String(code)); return }
+            if secureEntry {
+                commitTypedText(shifted ? String(code).uppercased() : String(code))
+                if shifted {
+                    shifted = false
+                    refreshChineseShiftState()
+                    refresh()
+                }
+                return
+            }
+            if shifted {
+                if let commit = composition.appendCommunity(Character(String(code).uppercased())) {
+                    commitTypedText(commit)
+                }
+                shifted = false
+                refreshChineseShiftState()
+                refresh()
+                return
+            }
             let prefix = composition.spelling
             composition.append(code)
             if let point = cap.takeNeighbourPoint(), let adjacent = letterKeys.first(where: { other in
@@ -1573,14 +1635,33 @@ final class KeyboardController: UIInputViewController {
         return composition.spelling.first == "U" ? "abcdef".contains(key) : key == "."
     }
 
-    private func addFlickSymbol(to cap: UIButton, letter: Character) {
-        let rows = [("qwertyuiop", "1234567890"), ("asdfghjkl", english ? "@#$%&*-+/" : "＠＃￥％＆＊－＋／"),
-                    ("zxcvbnm", english ? "!?(),.:" : "！？（）。，：")]
+    private static func buildFlickTable(_ rows: [(String, String)]) -> [Character: Character] {
+        var table: [Character: Character] = [:]
+        table.reserveCapacity(26)
         for (letters, symbols) in rows {
-            guard let index = Array(letters).firstIndex(of: letter) else { continue }
-            addFlickSymbol(Array(symbols)[index], to: cap)
-            return
+            for (letter, symbol) in zip(letters, symbols) {
+                table[letter] = symbol
+            }
         }
+        return table
+    }
+
+    private static let englishFlickSymbols = buildFlickTable([
+        ("qwertyuiop", "1234567890"),
+        ("asdfghjkl", "@#$%&*-+/"),
+        ("zxcvbnm", "!?(),.:")
+    ])
+
+    private static let chineseFlickSymbols = buildFlickTable([
+        ("qwertyuiop", "1234567890"),
+        ("asdfghjkl", "＠＃￥％＆＊－＋／"),
+        ("zxcvbnm", "！？（）。，：")
+    ])
+
+    private func addFlickSymbol(to cap: UIButton, letter: Character) {
+        guard appearance.flickSymbols,
+              let symbol = (english ? Self.englishFlickSymbols : Self.chineseFlickSymbols)[letter] else { return }
+        addFlickSymbol(symbol, to: cap)
     }
 
     private func addFlickSymbol(_ symbol: Character, to cap: UIButton) {
@@ -1647,14 +1728,27 @@ final class KeyboardController: UIInputViewController {
         }
     }
 
+    private static func returnKeyTitle(for type: UIReturnKeyType) -> String {
+        switch type {
+        case .send: return L10n.text("发送", "Send")
+        case .done: return L10n.text("完成", "Done")
+        case .go: return L10n.text("前往", "Go")
+        case .next: return L10n.text("下一项", "Next")
+        case .join: return L10n.text("加入", "Join")
+        case .continue: return L10n.text("继续", "Continue")
+        case .search, .google, .yahoo: return L10n.text("搜索", "Search")
+        case .route: return L10n.text("路线", "Route")
+        default: return L10n.text("换行", "New Line")
+        }
+    }
+
     private func updateReturnTitle() {
-        let titles: [UIReturnKeyType: String] = [.send: L10n.text("发送", "Send"), .done: L10n.text("完成", "Done"),
-            .go: L10n.text("前往", "Go"), .next: L10n.text("下一项", "Next"), .join: L10n.text("加入", "Join"), .continue: L10n.text("继续", "Continue"),
-            .search: L10n.text("搜索", "Search"), .google: L10n.text("搜索", "Search"), .yahoo: L10n.text("搜索", "Search"),
-            .route: L10n.text("路线", "Route")]
-        enterKey?.configuration?.title = composition.spelling.isEmpty
-            ? titles[textDocumentProxy.returnKeyType ?? .default, default: L10n.text("换行", "New Line")]
+        let title = composition.spelling.isEmpty
+            ? Self.returnKeyTitle(for: textDocumentProxy.returnKeyType ?? .default)
             : L10n.text("回车", "Return")
+        if enterKey?.configuration?.title != title {
+            enterKey?.configuration?.title = title
+        }
     }
 
     @objc private func moveCursor(_ gesture: UILongPressGestureRecognizer) {
@@ -1679,7 +1773,7 @@ final class KeyboardController: UIInputViewController {
         if gesture.state == .began { openVoice() }
     }
 
-    private enum KeyStyle {
+    private enum KeyStyle: Hashable {
         case letter, control, space, accent, candidate, preferredCandidate
 
         var isCandidate: Bool { self == .candidate || self == .preferredCandidate }
@@ -1705,12 +1799,20 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func keyFont(_ style: KeyStyle) -> UIFont {
+        let key = FontCacheKey(
+            style: style,
+            fontLevel: appearance.font,
+            sizeCategory: traitCollection.preferredContentSizeCategory
+        )
+        if let cached = cachedKeyFonts[key] { return cached }
         let base: CGFloat = style == .letter ? 22 : (style.isCandidate ? 19 : 16)
         let adjusted = base + CGFloat(appearance.font.rawValue) * 2
         let maximum: CGFloat = style == .letter ? 34 : (style.isCandidate ? 28 : 25)
         let weight: UIFont.Weight = style == .preferredCandidate ? .semibold : .regular
-        return UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: adjusted, weight: weight),
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: adjusted, weight: weight),
             maximumPointSize: maximum, compatibleWith: traitCollection)
+        cachedKeyFonts[key] = font
+        return font
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -1740,55 +1842,25 @@ final class KeyboardController: UIInputViewController {
         feedback?.impactOccurred()
     }
 
-    private func appearanceMenu() -> UIMenu {
-        func sizeMenu(_ title: String, _ labels: [String], _ key: WritableKeyPath<KeyboardAppearance, KeyboardAppearance.Level>) -> UIMenu {
-            let items = zip(KeyboardAppearance.Level.allCases, labels).map { level, label in
-                UIAction(title: label, state: appearance[keyPath: key] == level ? .on : .off) { [weak self] _ in
-                    guard let self else { return }
-                    appearance[keyPath: key] = level
-                    appearance.save()
-                    updateAppearance()
-                }
-            }
-            return UIMenu(title: title, children: items)
-        }
-        let height = sizeMenu(L10n.text("键盘高度", "Key Height"), [L10n.text("紧凑", "Compact"), L10n.text("标准高度", "Standard Height"), L10n.text("加高", "Tall")], \.height)
-        let font = sizeMenu(L10n.text("按键字号", "Key Size"), [L10n.text("小号", "Small"), L10n.text("标准字号", "Standard Size"), L10n.text("大号", "Large")], \.font)
-        let haptics = UIAction(title: L10n.text("按键触感", "Key Haptics"), state: appearance.haptics ? .on : .off) { [weak self] _ in
-            guard let self else { return }
-            appearance.haptics.toggle()
-            appearance.save()
-            if appearance.haptics { playKeyFeedback() } else { feedback = nil }
-            refresh()
-        }
-        let flickSymbols = UIAction(title: L10n.text("上滑数字符号", "Swipe-Up Symbols"), state: appearance.flickSymbols ? .on : .off) { [weak self] _ in
-            guard let self else { return }
-            appearance.flickSymbols.toggle()
-            appearance.save()
-            rebuild()
-            refresh()
-        }
-        let reset = UIAction(title: L10n.text("恢复默认外观", "Reset Appearance")) { [weak self] _ in
-            guard let self else { return }
-            appearance = KeyboardAppearance()
-            appearance.save()
-            feedback = nil
-            updateAppearance()
-        }
-        return UIMenu(title: L10n.text("外观与触感", "Appearance"), image: UIImage(systemName: "textformat.size"),
-                      children: [height, font, haptics, flickSymbols, reset])
-    }
-
     private func styledButton(_ title: String, style: KeyStyle, key: UIButton = UIButton(type: .custom)) -> UIButton {
         var config = UIButton.Configuration.plain()
         config.title = title
         config.baseForegroundColor = style == .accent ? Self.accentInk : .label
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 1, bottom: 0, trailing: 1)
         let font = keyFont(style)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var result = attributes
-            result.font = font
-            return result
+        if let candidateKey = key as? CandidateStripButton {
+            candidateKey.configuredFont = font
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { [weak candidateKey] attributes in
+                var result = attributes
+                result.font = candidateKey?.configuredFont
+                return result
+            }
+        } else {
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var result = attributes
+                result.font = font
+                return result
+            }
         }
         // Only inset the painted cap. The button occupies the entire cell.
         config.background.cornerRadius = 8
@@ -1812,10 +1884,65 @@ final class KeyboardController: UIInputViewController {
         key.titleLabel?.adjustsFontSizeToFitWidth = true
         key.titleLabel?.minimumScaleFactor = 0.75
         key.addTarget(self, action: #selector(playKeyFeedback), for: .touchUpInside)
-        key.configurationUpdateHandler = { button in
-            button.configuration?.background.backgroundColor = button.isHighlighted ? .systemGray2 : color
+        if let candidateKey = key as? CandidateStripButton {
+            candidateKey.normalBackgroundColor = color
+            candidateKey.configurationUpdateHandler = { button in
+                let normal = (button as? CandidateStripButton)?.normalBackgroundColor ?? .clear
+                button.configuration?.background.backgroundColor = button.isHighlighted ? .systemGray2 : normal
+            }
+        } else {
+            key.configurationUpdateHandler = { button in
+                button.configuration?.background.backgroundColor = button.isHighlighted ? .systemGray2 : color
+            }
         }
         return key
+    }
+
+    private func candidateButton(at index: Int, title: String, style: KeyStyle = .candidate,
+                                 foregroundColor: UIColor? = nil,
+                                 action: @escaping (KeyboardController) -> Void) -> CandidateStripButton {
+        let button: CandidateStripButton
+        if index < candidateButtonPool.count {
+            button = candidateButtonPool[index]
+        } else {
+            let created = CandidateStripButton(type: .custom)
+            _ = styledButton("", style: style, key: created)
+            created.addAction(UIAction { [weak self, weak created] _ in
+                guard let self, let created else { return }
+                closeCandidates()
+                created.onTap?(self)
+                self.refresh()
+            }, for: .touchUpInside)
+            candidateButtonPool.append(created)
+            suggestions.addArrangedSubview(created)
+            button = created
+        }
+        let fill = style == .preferredCandidate ? Self.preferredCandidateFill : .clear
+        let ink = foregroundColor ?? (style == .preferredCandidate ? YahTheme.accentUIColor : .label)
+        button.configuredFont = keyFont(style)
+        button.normalBackgroundColor = fill
+        if var config = button.configuration {
+            config.title = title
+            config.baseForegroundColor = ink
+            config.background.backgroundColor = button.isHighlighted ? .systemGray2 : fill
+            button.configuration = config
+        }
+        button.accessibilityAttributedValue = nil
+        button.accessibilityAttributedLabel = nil
+        button.accessibilityLanguage = nil
+        button.accessibilityIdentifier = nil
+        button.onTap = action
+        button.isHidden = false
+        return button
+    }
+
+    private func hideUnusedCandidateButtons(from startIndex: Int) {
+        guard startIndex < candidateButtonPool.count else { return }
+        for index in startIndex..<candidateButtonPool.count {
+            let button = candidateButtonPool[index]
+            button.isHidden = true
+            button.onTap = nil
+        }
     }
 
     private func insert(defaultText: String) {
@@ -1918,35 +2045,12 @@ final class KeyboardController: UIInputViewController {
         refresh()
     }
 
-    private func phraseMenu() -> UIMenu {
-        UIMenu(title: L10n.text("快捷短语", "Quick Phrases"), image: UIImage(systemName: "text.quote"), children: [UIDeferredMenuElement.uncached { [weak self] complete in
-            guard let self else { complete([]); return }
-            let saved = phrases.entries
-            let save = UIAction(title: L10n.text("收藏选中文字", "Save Selected Text"), image: UIImage(systemName: "plus")) { [weak self] _ in
-                guard let self, let selection = textDocumentProxy.selectedText else { return }
-                phrases.add(selection)
-            }
-            if textDocumentProxy.selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-                save.attributes = .disabled
-            }
-            var actions: [UIMenuElement] = saved.map { phrase in
-                UIAction(title: phrase) { [weak self] _ in
-                    self?.commitTypedText(phrase)
-                }
-            }
-            actions.append(save)
-            if !saved.isEmpty {
-                actions.append(UIMenu(title: L10n.text("移除短语", "Remove Phrases"), children: saved.map { phrase in
-                    UIAction(title: phrase, attributes: .destructive) { [weak self] _ in
-                        self?.phrases.remove(phrase)
-                    }
-                }))
-            }
-            complete(actions)
-        }])
+    private struct CorrectionCandidate {
+        let code: String
+        let word: String
     }
 
-    private func correctionButtons(excluding native: [String]) -> [UIButton] {
+    private func correctionCandidates(excluding native: [String]) -> [CorrectionCandidate] {
         let raw = composition.spelling
         edgeTouches.removeAll { !raw.hasPrefix($0.prefix) }
         guard !edgeTouches.isEmpty, (3...48).contains(raw.count),
@@ -1990,23 +2094,7 @@ final class KeyboardController: UIInputViewController {
             if $0.word.count != $1.word.count { return $0.word.count > $1.word.count }
             if $0.edits != $1.edits { return $0.edits < $1.edits }
             return $0.code < $1.code
-        }.prefix(3).map { match in
-            let choice = button(match.word) { keyboard in
-                guard keyboard.composition.spelling == raw else { return }
-                keyboard.edgeTouches.removeAll()
-                keyboard.composition.clear()
-                for key in match.code { keyboard.composition.append(key) }
-                if let text = keyboard.composition.selectNative(at: 0) { keyboard.commitTypedText(text) }
-            }
-            choice.configuration?.baseForegroundColor = .systemIndigo
-            let label = NSMutableAttributedString(
-                string: L10n.text("纠错候选，", "Correction, "),
-                attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
-            )
-            label.append(NSAttributedString(string: match.word))
-            choice.accessibilityAttributedLabel = label
-            return choice
-        }
+        }.prefix(3).map { CorrectionCandidate(code: $0.code, word: $0.word) }
     }
 
     private func enableContextualRanking() {
@@ -2034,6 +2122,98 @@ final class KeyboardController: UIInputViewController {
         }
     }
 
+    private func updateKeyboardAppearance(rebuilding: Bool = false, updatingLayout: Bool = false,
+                                          _ mutate: (inout KeyboardAppearance) -> Void) {
+        mutate(&appearance)
+        appearance.save()
+        if updatingLayout {
+            updateAppearance()
+        } else if rebuilding {
+            rebuild()
+            refresh()
+        } else {
+            refresh()
+        }
+        refreshSettingsPanel()
+    }
+
+    private func handleSettingsAction(_ action: KeyboardSettingsPanel.Action) {
+        switch action {
+        case .close:
+            closeSettings()
+        case .selectScheme(let raw):
+            guard let choice = Scheme(rawValue: raw),
+                  switchToBuiltInScheme(choice, resetPage: true) else { return }
+            UserDefaults.standard.set(choice.rawValue, forKey: "scheme")
+            let shared = Self.sharedDefaults
+            shared?.set(choice.rawValue, forKey: "scheme")
+            let revision = (shared?.integer(forKey: "schemeSelectionRevision") ?? 0) + 1
+            shared?.set(revision, forKey: "schemeSelectionRevision")
+            UserDefaults.standard.set(revision, forKey: "keyboardSharedSchemeRevision")
+            rebuild()
+            refresh()
+            refreshSettingsPanel()
+        case .selectCommunityScheme(let id):
+            guard activateCommunity(id) else { return }
+            rebuild()
+            refresh()
+            refreshSettingsPanel()
+        case .selectOutputForm(let raw):
+            guard let form = RimeOutputForm(rawValue: raw) else { return }
+            outputForm = form
+            composition.setOutputForm(form)
+            form.save()
+            refresh()
+            refreshSettingsPanel()
+        case .setHeight(let raw):
+            guard let level = KeyboardAppearance.Level(rawValue: raw) else { return }
+            updateKeyboardAppearance(updatingLayout: true) { $0.height = level }
+        case .setFont(let raw):
+            guard let level = KeyboardAppearance.Level(rawValue: raw) else { return }
+            updateKeyboardAppearance(updatingLayout: true) { $0.font = level }
+        case .toggleHaptics:
+            updateKeyboardAppearance {
+                $0.haptics.toggle()
+                if $0.haptics { playKeyFeedback() } else { feedback = nil }
+            }
+        case .toggleFlickSymbols:
+            updateKeyboardAppearance(rebuilding: true) { $0.flickSymbols.toggle() }
+        case .resetAppearance:
+            feedback = nil
+            updateKeyboardAppearance(updatingLayout: true) { $0 = KeyboardAppearance() }
+        case .toggleContextual:
+            let enabled = contextualRanking == nil
+            UserDefaults.standard.set(enabled, forKey: Self.contextPreference)
+            if enabled { enableContextualRanking() } else { contextualRanking = nil }
+            refresh()
+            refreshSettingsPanel()
+        case .insertPhrase(let phrase):
+            commitTypedText(phrase)
+            closeSettings()
+        case .saveSelectionPhrase:
+            guard let selection = textDocumentProxy.selectedText else { return }
+            phrases.add(selection)
+            refreshSettingsPanel()
+        case .removePhrase(let phrase):
+            phrases.remove(phrase)
+            refreshSettingsPanel()
+        case .startVoice:
+            closeSettings()
+            openVoice()
+        case .insertLatestVoice:
+            guard let document = currentDocumentID, let result = VoiceDelivery.latestUninserted() else { return }
+            let id = result.id, recording = result.recordingID
+            guard currentDocumentID == document,
+                  let item = recording.flatMap(VoiceHandoff.pending(for:)) ?? VoiceHandoff.pending(),
+                  item.id == id else { return }
+            closeSettings()
+            insertPendingVoice(item, explicitlyHere: true)
+        case .endStandby:
+            endStandby()
+            refreshSettingsPanel()
+        }
+    }
+
     private func refreshSettingsPanel() {
         let state = KeyboardSettingsPanel.State(
             schemes: Scheme.allCases.map {
@@ -2058,124 +2238,6 @@ final class KeyboardController: UIInputViewController {
             endingStandby: hasFullAccess && VoiceHandoff.standby().map { endingStandby?.id == $0.id } == true,
             hasUninsertedVoice: currentDocumentID != nil && VoiceDelivery.latestUninserted() != nil
         )
-        settingsPanel.onSelectScheme = { [weak self] raw in
-            guard let self, let choice = Scheme(rawValue: raw) else { return }
-            let targetSchema = effectiveRimeSchemaID(for: choice)
-            guard YahRimeSession.configure(), composition.useSchema(targetSchema) else { return }
-            activeRimeSchemaID = targetSchema
-            communityID = nil
-            UserDefaults.standard.removeObject(forKey: "communitySchema")
-            correctionCache.removeAll()
-            edgeTouches.removeAll()
-            scheme = choice
-            english = false
-            page = .letters
-            shifted = false
-            composition.setOutputForm(outputForm)
-            UserDefaults.standard.set(choice.rawValue, forKey: "scheme")
-            let shared = UserDefaults(suiteName: "group.local.yah.voice")
-            shared?.set(choice.rawValue, forKey: "scheme")
-            let revision = (shared?.integer(forKey: "schemeSelectionRevision") ?? 0) + 1
-            shared?.set(revision, forKey: "schemeSelectionRevision")
-            UserDefaults.standard.set(revision, forKey: "keyboardSharedSchemeRevision")
-            rebuild()
-            refresh()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onSelectCommunityScheme = { [weak self] id in
-            guard let self, activateCommunity(id) else { return }
-            rebuild()
-            refresh()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onSelectOutputForm = { [weak self] raw in
-            guard let self, let form = RimeOutputForm(rawValue: raw) else { return }
-            outputForm = form
-            composition.setOutputForm(form)
-            form.save()
-            refresh()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onSetHeight = { [weak self] raw in
-            guard let self, let level = KeyboardAppearance.Level(rawValue: raw) else { return }
-            appearance.height = level
-            appearance.save()
-            updateAppearance()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onSetFont = { [weak self] raw in
-            guard let self, let level = KeyboardAppearance.Level(rawValue: raw) else { return }
-            appearance.font = level
-            appearance.save()
-            updateAppearance()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onToggleHaptics = { [weak self] in
-            guard let self else { return }
-            appearance.haptics.toggle()
-            appearance.save()
-            if appearance.haptics { playKeyFeedback() } else { feedback = nil }
-            refresh()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onToggleFlickSymbols = { [weak self] in
-            guard let self else { return }
-            appearance.flickSymbols.toggle()
-            appearance.save()
-            rebuild()
-            refresh()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onResetAppearance = { [weak self] in
-            guard let self else { return }
-            appearance = KeyboardAppearance()
-            appearance.save()
-            feedback = nil
-            updateAppearance()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onToggleContextual = { [weak self] in
-            guard let self else { return }
-            let enabled = contextualRanking == nil
-            UserDefaults.standard.set(enabled, forKey: Self.contextPreference)
-            if enabled { enableContextualRanking() } else { contextualRanking = nil }
-            refresh()
-            refreshSettingsPanel()
-        }
-        settingsPanel.onInsertPhrase = { [weak self] phrase in
-            guard let self else { return }
-            commitTypedText(phrase)
-            closeSettings()
-        }
-        settingsPanel.onSaveSelectionPhrase = { [weak self] in
-            guard let self, let selection = textDocumentProxy.selectedText else { return }
-            phrases.add(selection)
-            refreshSettingsPanel()
-        }
-        settingsPanel.onRemovePhrase = { [weak self] phrase in
-            guard let self else { return }
-            phrases.remove(phrase)
-            refreshSettingsPanel()
-        }
-        settingsPanel.onStartVoice = { [weak self] in
-            guard let self else { return }
-            closeSettings()
-            openVoice()
-        }
-        settingsPanel.onInsertLatestVoice = { [weak self] in
-            guard let self, let document = currentDocumentID, let result = VoiceDelivery.latestUninserted() else { return }
-            let id = result.id, recording = result.recordingID
-            guard currentDocumentID == document,
-                  let item = recording.flatMap(VoiceHandoff.pending(for:)) ?? VoiceHandoff.pending(),
-                  item.id == id else { return }
-            closeSettings()
-            insertPendingVoice(item, explicitlyHere: true)
-        }
-        settingsPanel.onEndStandby = { [weak self] in
-            guard let self else { return }
-            endStandby()
-            refreshSettingsPanel()
-        }
         settingsPanel.render(state)
     }
 
@@ -2195,7 +2257,6 @@ final class KeyboardController: UIInputViewController {
         updateReturnTitle()
         refreshEnglishKeyCase()
         candidateScroll.setContentOffset(.zero, animated: false)
-        suggestions.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if !settingsPanel.isHidden { refreshSettingsPanel() }
         if english {
             spelling.isHidden = true
@@ -2210,31 +2271,48 @@ final class KeyboardController: UIInputViewController {
         }.joined() : displayed
         spelling.isHidden = spelling.text?.isEmpty != false
         let firstPage = presentation.candidates
-        let corrections = correctionButtons(excluding: firstPage)
+        let corrections = correctionCandidates(excluding: firstPage)
+        var poolIndex = 0
         for (i, word) in firstPage.enumerated() {
             let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate
-            let choice = button(word, style: style) { keyboard in
+            let choice = candidateButton(at: poolIndex, title: word, style: style) { keyboard in
                 if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
             }
+            poolIndex += 1
             if i == 0 {
                 choice.accessibilityAttributedValue = NSAttributedString(
                     string: L10n.text("首选", "Preferred"),
                     attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
                 )
                 choice.accessibilityIdentifier = "candidate-strip-preferred-word:\(word)"
+                for match in corrections {
+                    let correction = candidateButton(at: poolIndex, title: match.word, foregroundColor: .systemIndigo) { keyboard in
+                        guard keyboard.composition.spelling == displayed else { return }
+                        keyboard.edgeTouches.removeAll()
+                        keyboard.composition.clear()
+                        for key in match.code { keyboard.composition.append(key) }
+                        if let text = keyboard.composition.selectNative(at: 0) { keyboard.commitTypedText(text) }
+                    }
+                    poolIndex += 1
+                    let label = NSMutableAttributedString(
+                        string: L10n.text("纠错候选，", "Correction, "),
+                        attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
+                    )
+                    label.append(NSAttributedString(string: match.word))
+                    correction.accessibilityAttributedLabel = label
+                }
             } else {
                 choice.accessibilityIdentifier = "candidate-strip-first-page-word:\(i):\(word)"
             }
-            suggestions.addArrangedSubview(choice)
-            if i == 0 { corrections.forEach { suggestions.addArrangedSubview($0) } }
         }
-        for (index, word) in presentation.following where !corrections.contains(where: { $0.configuration?.title == word }) {
-            let choice = button(word) { keyboard in
+        for (index, word) in presentation.following where !corrections.contains(where: { $0.word == word }) {
+            let choice = candidateButton(at: poolIndex, title: word) { keyboard in
                 if let selected = keyboard.composition.selectNative(at: index) { keyboard.commitTypedText(selected) }
             }
+            poolIndex += 1
             choice.accessibilityIdentifier = "candidate-strip-later-word"
-            suggestions.addArrangedSubview(choice)
         }
+        hideUnusedCandidateButtons(from: poolIndex)
     }
 
     private func englishCompletionContext() -> (prefix: String, after: String?)? {
@@ -2249,20 +2327,23 @@ final class KeyboardController: UIInputViewController {
     private func refreshEnglishCompletions() {
         guard let document, let (prefix, _) = englishCompletionContext() else {
             englishTyping.clear()
+            hideUnusedCandidateButtons(from: 0)
             return
         }
+        var poolIndex = 0
         for (index, word) in englishTyping.completions(for: prefix).enumerated() {
-            let choice = button(word, style: index == 0 ? .preferredCandidate : .candidate) { keyboard in
+            let choice = candidateButton(at: poolIndex, title: word, style: index == 0 ? .preferredCandidate : .candidate) { keyboard in
                 guard keyboard.currentDocumentID == document, let context = keyboard.englishCompletionContext(),
                       context.prefix == prefix else { return }
                 let suffix = String(word.dropFirst(prefix.count))
                 keyboard.englishShiftOverride = nil
                 keyboard.commitTypedText(suffix + (context.after?.isEmpty != false ? " " : ""))
             }
+            poolIndex += 1
             choice.accessibilityIdentifier = "english-completion:\(word)"
             choice.accessibilityLanguage = "en"
-            suggestions.addArrangedSubview(choice)
         }
+        hideUnusedCandidateButtons(from: poolIndex)
     }
 }
 
@@ -2309,25 +2390,33 @@ private final class KeyboardSettingsPanel: UIView {
         }
     }
 
-    var onClose: (() -> Void)?
-    var onSelectScheme: ((String) -> Void)?
-    var onSelectCommunityScheme: ((String) -> Void)?
-    var onSelectOutputForm: ((String) -> Void)?
-    var onSetHeight: ((Int) -> Void)?
-    var onSetFont: ((Int) -> Void)?
-    var onToggleHaptics: (() -> Void)?
-    var onToggleFlickSymbols: (() -> Void)?
-    var onResetAppearance: (() -> Void)?
-    var onToggleContextual: (() -> Void)?
-    var onInsertPhrase: ((String) -> Void)?
-    var onSaveSelectionPhrase: (() -> Void)?
-    var onRemovePhrase: ((String) -> Void)?
-    var onStartVoice: (() -> Void)?
-    var onInsertLatestVoice: (() -> Void)?
-    var onEndStandby: (() -> Void)?
+    enum Action {
+        case close
+        case selectScheme(String)
+        case selectCommunityScheme(String)
+        case selectOutputForm(String)
+        case setHeight(Int)
+        case setFont(Int)
+        case toggleHaptics
+        case toggleFlickSymbols
+        case resetAppearance
+        case toggleContextual
+        case insertPhrase(String)
+        case saveSelectionPhrase
+        case removePhrase(String)
+        case startVoice
+        case insertLatestVoice
+        case endStandby
+    }
+
+    var onAction: ((Action) -> Void)?
 
     private var page: Page = .root
     private var lastState: State?
+
+    private static let tileIconConfig = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
+    private static let chipIconConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+    private static let backIcon = UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
 
     private let navBar = UIStackView()
     private let backButton = UIButton(type: .system)
@@ -2357,7 +2446,7 @@ private final class KeyboardSettingsPanel: UIView {
         ])
 
         var backConfig = UIButton.Configuration.plain()
-        backConfig.image = UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        backConfig.image = Self.backIcon
         backConfig.imagePadding = 3
         backConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 8)
         backButton.configuration = backConfig
@@ -2374,7 +2463,7 @@ private final class KeyboardSettingsPanel: UIView {
         var closeConfig = UIButton.Configuration.plain()
         closeConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
         closeButton.configuration = closeConfig
-        closeButton.addAction(UIAction { [weak self] _ in self?.onClose?() }, for: .touchUpInside)
+        closeButton.addAction(UIAction { [weak self] _ in self?.onAction?(.close) }, for: .touchUpInside)
 
         navBar.alignment = .center
         navBar.addArrangedSubview(backButton)
@@ -2455,14 +2544,14 @@ private final class KeyboardSettingsPanel: UIView {
                 self?.navigate(to: .phrases)
             },
             makeTile(icon: "sparkles", title: L10n.text("按上文选词", "Context Ranking"), subtitle: state.contextualEnabled ? L10n.text("已开启", "On") : L10n.text("已关闭", "Off"), active: state.contextualEnabled) { [weak self] in
-                self?.onToggleContextual?()
+                self?.onAction?(.toggleContextual)
             },
             makeTile(icon: state.hasStandby && !state.endingStandby ? "mic.fill" : "mic", title: L10n.text("语音工具", "Dictation"), subtitle: state.hasStandby ? L10n.text("待机中", "Standby") : L10n.text("语音输入", "Dictation"), active: state.hasStandby) { [weak self] in
                 guard let self else { return }
                 if state.hasStandby || state.hasUninsertedVoice {
                     navigate(to: .voice)
                 } else {
-                    onStartVoice?()
+                    onAction?(.startVoice)
                 }
             }
         ])
@@ -2475,19 +2564,19 @@ private final class KeyboardSettingsPanel: UIView {
     }
 
     private func renderSchemes(_ state: State) {
-        addOptionGrid(state.schemes) { [weak self] id in self?.onSelectScheme?(id) }
+        addOptionGrid(state.schemes) { [weak self] id in self?.onAction?(.selectScheme(id)) }
         if !state.communitySchemes.isEmpty {
             let label = UILabel()
             label.text = L10n.text("社区方案", "Community Schemes")
             label.font = .preferredFont(forTextStyle: .caption1).withWeight(.medium)
             label.textColor = .secondaryLabel
             contentStack.addArrangedSubview(label)
-            addOptionGrid(state.communitySchemes) { [weak self] id in self?.onSelectCommunityScheme?(id) }
+            addOptionGrid(state.communitySchemes) { [weak self] id in self?.onAction?(.selectCommunityScheme(id)) }
         }
     }
 
     private func renderOutputForms(_ state: State) {
-        addOptionGrid(state.outputForms) { [weak self] id in self?.onSelectOutputForm?(id) }
+        addOptionGrid(state.outputForms) { [weak self] id in self?.onAction?(.selectOutputForm(id)) }
     }
 
     private func renderAppearance(_ state: State) {
@@ -2495,28 +2584,28 @@ private final class KeyboardSettingsPanel: UIView {
             title: L10n.text("键盘高度", "Key Height"),
             items: [(L10n.text("紧凑", "Compact"), -1), (L10n.text("标准", "Standard"), 0), (L10n.text("加高", "Tall"), 1)],
             selected: state.heightLevel
-        ) { [weak self] value in self?.onSetHeight?(value) })
+        ) { [weak self] value in self?.onAction?(.setHeight(value)) })
 
         contentStack.addArrangedSubview(makeSegmentedRow(
             title: L10n.text("按键字号", "Key Size"),
             items: [(L10n.text("小号", "Small"), -1), (L10n.text("标准", "Standard"), 0), (L10n.text("大号", "Large"), 1)],
             selected: state.fontLevel
-        ) { [weak self] value in self?.onSetFont?(value) })
+        ) { [weak self] value in self?.onAction?(.setFont(value)) })
 
         let bottomRow = UIStackView(arrangedSubviews: [
             makeActionChip(title: state.hapticsEnabled ? L10n.text("按键触感：开", "Key Haptics On") : L10n.text("按键触感：关", "Key Haptics Off"),
                            icon: "hand.tap",
-                           active: state.hapticsEnabled) { [weak self] in self?.onToggleHaptics?() },
+                           active: state.hapticsEnabled) { [weak self] in self?.onAction?(.toggleHaptics) },
             makeActionChip(title: state.flickSymbolsEnabled ? L10n.text("上滑符号：开", "Swipe-Up Symbols On") : L10n.text("上滑符号：关", "Swipe-Up Symbols Off"),
                            icon: "hand.draw",
-                           active: state.flickSymbolsEnabled) { [weak self] in self?.onToggleFlickSymbols?() }
+                           active: state.flickSymbolsEnabled) { [weak self] in self?.onAction?(.toggleFlickSymbols) }
         ])
         bottomRow.distribution = .fillEqually
         bottomRow.spacing = 8
         bottomRow.heightAnchor.constraint(equalToConstant: 40).isActive = true
         contentStack.addArrangedSubview(bottomRow)
         let reset = makeActionChip(title: L10n.text("恢复默认", "Reset Defaults"), icon: "arrow.counterclockwise", active: false) { [weak self] in
-            self?.onResetAppearance?()
+            self?.onAction?(.resetAppearance)
         }
         reset.heightAnchor.constraint(equalToConstant: 40).isActive = true
         contentStack.addArrangedSubview(reset)
@@ -2527,7 +2616,7 @@ private final class KeyboardSettingsPanel: UIView {
             title: state.canSaveSelection ? L10n.text("收藏当前选中文字", "Save Selected Text") : L10n.text("先选中文字即可收藏", "Select Text to Save It"),
             icon: "plus.circle",
             active: state.canSaveSelection
-        ) { [weak self] in self?.onSaveSelectionPhrase?() }
+        ) { [weak self] in self?.onAction?(.saveSelectionPhrase) }
         saveButton.isEnabled = state.canSaveSelection
         saveButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
         contentStack.addArrangedSubview(saveButton)
@@ -2545,14 +2634,14 @@ private final class KeyboardSettingsPanel: UIView {
                 let row = UIStackView()
                 row.spacing = 6
                 let insertBtn = makeActionChip(title: phrase, icon: nil, active: false) { [weak self] in
-                    self?.onInsertPhrase?(phrase)
+                    self?.onAction?(.insertPhrase(phrase))
                 }
                 let delBtn = UIButton(type: .system)
                 delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
                 delBtn.accessibilityLabel = L10n.text("移除短语，\(phrase)", "Remove phrase, \(phrase)")
                 delBtn.tintColor = .systemRed
                 delBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
-                delBtn.addAction(UIAction { [weak self] _ in self?.onRemovePhrase?(phrase) }, for: .touchUpInside)
+                delBtn.addAction(UIAction { [weak self] _ in self?.onAction?(.removePhrase(phrase)) }, for: .touchUpInside)
                 row.addArrangedSubview(insertBtn)
                 row.addArrangedSubview(delBtn)
                 row.heightAnchor.constraint(equalToConstant: 38).isActive = true
@@ -2563,14 +2652,14 @@ private final class KeyboardSettingsPanel: UIView {
 
     private func renderVoice(_ state: State) {
         let startBtn = makeActionChip(title: L10n.text("开始语音输入", "Start Dictation"), icon: state.hasStandby && !state.endingStandby ? "mic.fill" : "mic", active: true) { [weak self] in
-            self?.onStartVoice?()
+            self?.onAction?(.startVoice)
         }
         startBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
         contentStack.addArrangedSubview(startBtn)
 
         if state.hasUninsertedVoice {
             let insertBtn = makeActionChip(title: L10n.text("插入上段听写", "Insert Last Transcript"), icon: "text.badge.plus", active: false) { [weak self] in
-                self?.onInsertLatestVoice?()
+                self?.onAction?(.insertLatestVoice)
             }
             insertBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
             contentStack.addArrangedSubview(insertBtn)
@@ -2578,7 +2667,7 @@ private final class KeyboardSettingsPanel: UIView {
         if state.hasStandby {
             let endBtn = makeActionChip(title: state.endingStandby ? L10n.text("正在结束连续听写…", "Ending Continuous Dictation…") : L10n.text("结束连续听写", "End Continuous Dictation"),
                                         icon: "power",
-                                        active: false) { [weak self] in self?.onEndStandby?() }
+                                        active: false) { [weak self] in self?.onAction?(.endStandby) }
             endBtn.isEnabled = !state.endingStandby
             endBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
             contentStack.addArrangedSubview(endBtn)
@@ -2596,7 +2685,7 @@ private final class KeyboardSettingsPanel: UIView {
         config.baseBackgroundColor = active ? Self.activeTileColor : Self.tileColor
         config.baseForegroundColor = active ? YahTheme.accentUIColor : .label
         config.background.cornerRadius = 12
-        config.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .medium))
+        config.image = UIImage(systemName: icon, withConfiguration: Self.tileIconConfig)
         config.imagePlacement = .top
         config.imagePadding = 6
         config.title = title
@@ -2674,7 +2763,7 @@ private final class KeyboardSettingsPanel: UIView {
         let btn = UIButton(type: .custom)
         var config = UIButton.Configuration.filled()
         config.title = title
-        config.image = icon.flatMap { UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)) }
+        config.image = icon.flatMap { UIImage(systemName: $0, withConfiguration: Self.chipIconConfig) }
         config.imagePadding = 5
         config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
         config.baseBackgroundColor = active ? Self.activeTileColor : Self.tileColor
@@ -2720,7 +2809,7 @@ private struct KeyboardAppearance {
 
     // The App Group value is the source of truth; fall back to the legacy keyboard-only value once.
     static var savedFlickSymbols: Bool {
-        if let shared = UserDefaults(suiteName: "group.local.yah.voice")?.object(forKey: flickSymbolsKey) as? Bool {
+        if let shared = L10n.sharedDefaults?.object(forKey: flickSymbolsKey) as? Bool {
             return shared
         }
         return UserDefaults.standard.object(forKey: legacyFlickSymbolsKey) as? Bool ?? true
@@ -2732,7 +2821,7 @@ private struct KeyboardAppearance {
         defaults.set(font.rawValue, forKey: "keyboardAppearance.font")
         defaults.set(haptics, forKey: "keyboardAppearance.haptics")
         defaults.removeObject(forKey: Self.legacyFlickSymbolsKey)
-        UserDefaults(suiteName: "group.local.yah.voice")?.set(flickSymbols, forKey: Self.flickSymbolsKey)
+        L10n.sharedDefaults?.set(flickSymbols, forKey: Self.flickSymbolsKey)
     }
 }
 
@@ -3058,4 +3147,10 @@ private final class LetterButton: PreviewKeyButton {
         neighbourPoint = closest.flatMap { $0.distance < 1 ? $0.beyond : nil }
         return super.beginTracking(touch, with: event)
     }
+}
+
+private final class CandidateStripButton: UIButton {
+    var onTap: ((KeyboardController) -> Void)?
+    var normalBackgroundColor: UIColor = .clear
+    var configuredFont: UIFont?
 }

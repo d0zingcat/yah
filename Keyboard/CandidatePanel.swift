@@ -8,9 +8,11 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
     private let fetch: (Int, Int) -> [String]
     private let pick: (Int) -> Void
     private var matches: [(index: Int, text: String)] = []
+    private var cachedWidths: [String: CGFloat] = [:]
     var wordFont = UIFont.systemFont(ofSize: 18) {
         didSet {
             guard wordFont != oldValue else { return }
+            cachedWidths.removeAll(keepingCapacity: true)
             words.collectionViewLayout.invalidateLayout()
             words.reloadData()
         }
@@ -52,6 +54,13 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
 
     required init(coder: NSCoder) { fatalError("Use init(fetch:pick:)") }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory else { return }
+        cachedWidths.removeAll(keepingCapacity: true)
+        words.collectionViewLayout.invalidateLayout()
+    }
+
     func refreshDisplayLanguage() {
         let titles = [L10n.text("全部", "All"), L10n.text("1 字", "1"), L10n.text("2 字", "2"),
                       L10n.text("3 字", "3"), L10n.text("4 字以上", "4+")]
@@ -78,6 +87,7 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
         loading?.cancel()
         loading = nil
         matches.removeAll()
+        words.reloadData()
     }
 
     private func reload() {
@@ -114,7 +124,6 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
             words.reloadData()
             empty.isHidden = !matches.isEmpty || hasMore
         }
-        words.reloadData()
     }
 
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
@@ -148,7 +157,15 @@ final class CandidatePanel: UIStackView, UICollectionViewDataSource, UICollectio
     func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout,
                         sizeForItemAt indexPath: IndexPath) -> CGSize {
         let text = matches.indices.contains(indexPath.item) ? matches[indexPath.item].text : L10n.text("更多候选", "More Candidates")
-        let width = (text as NSString).size(withAttributes: [.font: wordFont]).width
+        let width: CGFloat
+        if let cached = cachedWidths[text] {
+            width = cached
+        } else {
+            let measured = (text as NSString).size(withAttributes: [.font: wordFont]).width
+            if cachedWidths.count >= 512 { cachedWidths.removeAll(keepingCapacity: true) }
+            cachedWidths[text] = measured
+            width = measured
+        }
         return CGSize(width: min(max(52, ceil(width) + 24), max(52, collectionView.bounds.width - 8)),
                       height: max(42, ceil(wordFont.lineHeight) + 10))
     }

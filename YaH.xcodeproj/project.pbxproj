@@ -617,7 +617,6 @@
 				<string>18BCD298592A4FC3A342E655</string>
 				<string>C1D3B0971A764A6EA182C959</string>
 				<string>8C14EE8F15D84C2A8DFEF858</string>
-				<string>00000000000000000000007A</string>
 				<string>F000000000000000000000A1</string>
 				<string>000000000000000000000004</string>
 				<string>000000000000000000000005</string>
@@ -1167,24 +1166,6 @@
 			<string>PBXBuildFile</string>
 			<key>productRef</key>
 			<string>000000000000000000000077</string>
-		</dict>
-		<key>00000000000000000000007A</key>
-		<dict>
-			<key>isa</key>
-			<string>PBXFileReference</string>
-			<key>lastKnownFileType</key>
-			<string>sourcecode.swift</string>
-			<key>path</key>
-			<string>Keyboard/InKeyboardVoiceEngine.swift</string>
-			<key>sourceTree</key>
-			<string>&lt;group&gt;</string>
-		</dict>
-		<key>00000000000000000000007B</key>
-		<dict>
-			<key>fileRef</key>
-			<string>00000000000000000000007A</string>
-			<key>isa</key>
-			<string>PBXBuildFile</string>
 		</dict>
 		<key>00000000000000000000007C</key>
 		<dict>
