@@ -68,6 +68,16 @@ final class VoiceHistoryStore {
     private let defaults: UserDefaults
     private let onError: (String) -> Void
     private let queue = DispatchQueue(label: "local.yah.voice-history")
+    private let decoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }()
+    private let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
 
     init(fileURL: URL, defaults: UserDefaults, onError: @escaping (String) -> Void = { message in
         NSLog("Voice history: %@", message)
@@ -96,12 +106,9 @@ final class VoiceHistoryStore {
         queue.sync {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             let days = currentRetention
-            guard days != 0, !trimmed.isEmpty, let existing = load() else { return }
-            let now = Date()
-            var items = retained(existing, days: days, now: now)
+            guard days != 0, !trimmed.isEmpty, var items = load() else { return }
             items.append(VoiceHistoryEntry(id: UUID(), text: trimmed, created: date))
-            items = retained(items, days: days, now: now)
-            save(items)
+            save(retained(items, days: days, now: Date()))
         }
     }
 
@@ -152,8 +159,6 @@ final class VoiceHistoryStore {
             onError("读取转写历史失败：\(error.localizedDescription)")
             return nil
         }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
         do {
             return try decoder.decode([VoiceHistoryEntry].self, from: data)
         } catch {
@@ -165,8 +170,6 @@ final class VoiceHistoryStore {
     private func save(_ items: [VoiceHistoryEntry]) {
         do {
             try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
             #if os(iOS)
             let options: Data.WritingOptions = [.atomic, .completeFileProtection]
             #else

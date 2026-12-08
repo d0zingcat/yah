@@ -613,9 +613,10 @@ enum CrashDiagnostics {
         }
 
         if kind == .metricKit {
-            let date = metricKitDate(from: data) ?? parseFilenameDate(fileName) ?? fallbackDate
-            let summary = summarizeMetricKitJSON(data)
-            let process = metricKitProcess(from: data)
+            let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            let date = object.flatMap(metricKitDate(from:)) ?? parseFilenameDate(fileName) ?? fallbackDate
+            let summary = object.map(summarizeMetricKitObject) ?? "MetricKit diagnostic payload"
+            let process = object.map(metricKitProcess(from:)) ?? ProcessRole.host.rawValue
             return CrashReport(
                 id: fileName,
                 fileName: fileName,
@@ -695,9 +696,13 @@ enum CrashDiagnostics {
     }
 
     private static func summarizeMetricKitJSON(_ data: Data) -> String {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             return "MetricKit diagnostic payload"
         }
+        return summarizeMetricKitObject(object)
+    }
+
+    private static func summarizeMetricKitObject(_ object: [String: Any]) -> String {
         let buckets: [(key: String, label: String)] = [
             ("crashDiagnostics", "crash"),
             ("hangDiagnostics", "hang"),
@@ -714,8 +719,7 @@ enum CrashDiagnostics {
         return parts.isEmpty ? "MetricKit diagnostic payload" : "MetricKit: " + parts.joined(separator: ", ")
     }
 
-    private static func metricKitDate(from data: Data) -> Date? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    private static func metricKitDate(from object: [String: Any]) -> Date? {
         for key in ["timeStampEnd", "timeStampBegin"] {
             if let str = object[key] as? String, let date = parseISO8601(str) {
                 return date
@@ -724,8 +728,7 @@ enum CrashDiagnostics {
         return nil
     }
 
-    private static func metricKitProcess(from data: Data) -> String {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return "host" }
+    private static func metricKitProcess(from object: [String: Any]) -> String {
         let meta = object["metaData"] as? [String: Any]
         if let bundle = meta?["bundleIdentifier"] as? String {
             if bundle.contains(".keyboard") { return ProcessRole.keyboard.rawValue }
@@ -762,56 +765,79 @@ enum CrashDiagnostics {
         #endif
     }
 
+    private static let formatterLock = NSLock()
+    private static let iso8601FractionalFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+    private static let iso8601PlainFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter
+    }()
+    private static let fileTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        return formatter
+    }()
+
     private static func readRecentLogTail(limitBytes: Int) -> String? {
         #if os(iOS)
-        guard let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) else {
+        guard limitBytes > 0,
+              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) else {
             return nil
         }
         let logURL = container.appendingPathComponent("voice-debug.log")
-        guard let data = try? Data(contentsOf: logURL), !data.isEmpty else { return nil }
-        let slice = data.count > limitBytes ? data.suffix(limitBytes) : data[...]
-        var text = String(decoding: slice, as: UTF8.self)
-        if data.count > limitBytes, let newline = text.firstIndex(of: "\n") {
-            text = String(text[text.index(after: newline)...])
+        guard let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
+        defer { try? handle.close() }
+        guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else { return nil }
+        let limit = UInt64(limitBytes)
+        let truncated = fileSize > limit
+        let offset = truncated ? fileSize - limit : 0
+        do {
+            try handle.seek(toOffset: offset)
+            guard let data = try handle.readToEnd(), !data.isEmpty else { return nil }
+            var text = String(decoding: data, as: UTF8.self)
+            if truncated, let newline = text.firstIndex(of: "\n") {
+                text = String(text[text.index(after: newline)...])
+            }
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        } catch {
+            return nil
         }
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
         #else
         return nil
         #endif
     }
 
     private static func iso8601String(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return iso8601FractionalFormatter.string(from: date)
     }
 
     private static func parseISO8601(_ value: String) -> Date? {
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = fractional.date(from: value) { return date }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        return plain.date(from: value)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return iso8601FractionalFormatter.date(from: value) ?? iso8601PlainFormatter.date(from: value)
     }
 
     private static func fileTimestampString(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        return formatter.string(from: date)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return fileTimestampFormatter.string(from: date)
     }
 
     private static func parseFilenameDate(_ fileName: String) -> Date? {
         let parts = fileName.split(separator: "-")
         guard parts.count >= 4 else { return nil }
         let candidate = "\(parts[1])-\(parts[2])-\(parts[3])"
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        return formatter.date(from: candidate)
+        formatterLock.lock()
+        defer { formatterLock.unlock() }
+        return fileTimestampFormatter.date(from: candidate)
     }
 }

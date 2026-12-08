@@ -142,15 +142,14 @@ extension VoiceHandoff {
     }
 
     static func clearRecovery(_ id: UUID) {
-        guard Store.read(Recovery.self, .recovery)?.recording == id else { return }
-        try? Store.remove(.recovery)
+        removeIfMatching(Recovery.self, at: .recovery, locked: false) { $0.recording == id }
     }
 
     static func endRecording(_ id: UUID) {
-        guard Store.read(Recording.self, .recording)?.id == id else { return }
-        let removed = (try? Store.remove(.recording)) != nil
-        notifyStateChanged()
-        if removed { Store.transition(.recordingEnded) }
+        if removeIfMatching(Recording.self, at: .recording, locked: false, where: { $0.id == id }) {
+            notifyStateChanged()
+            Store.transition(.recordingEnded)
+        }
     }
 }
 
@@ -256,10 +255,7 @@ extension VoiceHandoff {
     }
 
     static func clearStart(_ id: UUID) {
-        try? Store.withControlLock {
-            guard Store.read(Start.self, .start)?.recording == id else { return }
-            try Store.remove(.start)
-        }
+        removeIfMatching(Start.self, at: .start) { $0.recording == id }
     }
 
     struct Retry: Codable {
@@ -289,11 +285,7 @@ extension VoiceHandoff {
     }
 
     static func acknowledgeRetry(_ request: Retry) {
-        try? Store.withControlLock {
-            if Store.read(Retry.self, .retry)?.id == request.id {
-                try Store.remove(.retry)
-            }
-        }
+        removeIfMatching(Retry.self, at: .retry) { $0.id == request.id }
     }
 
     static func requestStandbyEnd(_ session: Standby) throws {
@@ -328,36 +320,7 @@ extension VoiceHandoff {
 
 
 extension VoiceHandoff {
-    private struct ForegroundStart: Codable {
-        let id: UUID
-        let issued: Date
-    }
-
-    // Filled only by a microphone tap in the keyboard. It never wakes the app by itself.
-    static func rememberForegroundStart() throws -> UUID {
-        let request = ForegroundStart(id: UUID(), issued: Date())
-        try Store.withControlLock { try Store.write(request, .foregroundStart) }
-        return request.id
-    }
-
-    static func cancelForegroundStart(_ id: UUID) {
-        try? Store.withControlLock {
-            guard Store.read(ForegroundStart.self, .foregroundStart)?.id == id else { return }
-            try Store.remove(.foregroundStart)
-        }
-    }
-
-    @MainActor static func takeForegroundStart() -> UUID? {
-        try? Store.withControlLock {
-            guard let request = Store.read(ForegroundStart.self, .foregroundStart) else { return nil }
-            try Store.remove(.foregroundStart)
-            return (0..<15).contains(Date().timeIntervalSince(request.issued)) ? request.id : nil
-        }
-    }
-}
-
-extension VoiceHandoff {
-    private struct StandbyLaunch: Codable {
+    private struct TimedRequest: Codable {
         let id: UUID
         let issued: Date
     }
@@ -369,24 +332,62 @@ extension VoiceHandoff {
         let expires: Date
     }
 
+    @discardableResult
+    private static func removeIfMatching<T: Decodable>(
+        _ type: T.Type,
+        at artifact: Store.Artifact,
+        locked: Bool = true,
+        where predicate: (T) -> Bool
+    ) -> Bool {
+        return withoutActuallyEscaping(predicate) { predicate in
+            let work = { () -> Bool in
+                guard let existing = Store.read(type, artifact), predicate(existing) else { return false }
+                return (try? Store.remove(artifact)) != nil
+            }
+            if locked {
+                return (try? Store.withControlLock(work)) ?? false
+            }
+            return work()
+        }
+    }
+
+    private static func rememberRequest(id: UUID = UUID(), at artifact: Store.Artifact) throws -> UUID {
+        let request = TimedRequest(id: id, issued: Date())
+        try Store.withControlLock { try Store.write(request, artifact) }
+        return request.id
+    }
+
+    private static func takeRequest(from artifact: Store.Artifact, lifetime: TimeInterval) -> UUID? {
+        try? Store.withControlLock {
+            guard let request = Store.read(TimedRequest.self, artifact) else { return nil }
+            try Store.remove(artifact)
+            return (0..<lifetime).contains(Date().timeIntervalSince(request.issued)) ? request.id : nil
+        }
+    }
+
+    // Filled only by a microphone tap in the keyboard. It never wakes the app by itself.
+    static func rememberForegroundStart() throws -> UUID {
+        try rememberRequest(at: .foregroundStart)
+    }
+
+    static func cancelForegroundStart(_ id: UUID) {
+        removeIfMatching(TimedRequest.self, at: .foregroundStart) { $0.id == id }
+    }
+
+    @MainActor static func takeForegroundStart() -> UUID? {
+        takeRequest(from: .foregroundStart, lifetime: 15)
+    }
+
     static func rememberStandbyLaunch(id: UUID) throws {
-        let request = StandbyLaunch(id: id, issued: Date())
-        try Store.withControlLock { try Store.write(request, .standbyLaunch) }
+        _ = try rememberRequest(id: id, at: .standbyLaunch)
     }
 
     static func cancelStandbyLaunch(_ id: UUID) {
-        try? Store.withControlLock {
-            guard Store.read(StandbyLaunch.self, .standbyLaunch)?.id == id else { return }
-            try Store.remove(.standbyLaunch)
-        }
+        removeIfMatching(TimedRequest.self, at: .standbyLaunch) { $0.id == id }
     }
 
     @MainActor static func takeStandbyLaunch() -> UUID? {
-        try? Store.withControlLock {
-            guard let request = Store.read(StandbyLaunch.self, .standbyLaunch) else { return nil }
-            try Store.remove(.standbyLaunch)
-            return (0..<30).contains(Date().timeIntervalSince(request.issued)) ? request.id : nil
-        }
+        takeRequest(from: .standbyLaunch, lifetime: 30)
     }
 
     static func publishArmedStart(launchID: UUID, sessionID: UUID, lifetime: TimeInterval = 60) throws {
@@ -414,11 +415,10 @@ extension VoiceHandoff {
     }
 
     static func clearArmedStart(sessionID: UUID? = nil) {
-        try? Store.withControlLock {
-            if let sessionID {
-                guard Store.read(ArmedStart.self, .armed)?.sessionID == sessionID else { return }
-            }
-            try Store.remove(.armed)
+        if let sessionID {
+            removeIfMatching(ArmedStart.self, at: .armed) { $0.sessionID == sessionID }
+        } else {
+            try? Store.withControlLock { try Store.remove(.armed) }
         }
     }
 }
@@ -490,8 +490,40 @@ extension VoiceHandoff {
             }
         }
 
+        private struct FileStamp: Equatable {
+            let ino: ino_t
+            let mtimeSec: Int
+            let mtimeNsec: Int
+            let size: off_t
+
+            init(_ st: stat) {
+                ino = st.st_ino
+                mtimeSec = st.st_mtimespec.tv_sec
+                mtimeNsec = st.st_mtimespec.tv_nsec
+                size = st.st_size
+            }
+        }
+
+        private struct CacheEntry {
+            let stamp: FileStamp
+            let typeID: ObjectIdentifier
+            let value: Any?
+        }
+
         private static let failureThrottle = FailureThrottle()
         private static let systemLog = Logger(subsystem: "dev.d0zingcat.yah", category: "VoiceHandoff")
+        private static let coderLock = NSLock()
+        private static let decoder = JSONDecoder()
+        private static let encoder = JSONEncoder()
+        private static let cacheLock = NSLock()
+        private static var readCache: [String: CacheEntry] = [:]
+        private static let maxCacheEntries = 64
+
+        private static func invalidateCache(at path: String) {
+            cacheLock.lock()
+            readCache.removeValue(forKey: path)
+            cacheLock.unlock()
+        }
 
         static func report(_ artifact: Artifact, _ operation: Operation, _ reason: Reason) {
             let key = FailureKey(artifact: artifact, operation: operation, reason: reason)
@@ -545,23 +577,67 @@ extension VoiceHandoff {
         }
 
         static func read<T: Decodable>(_ type: T.Type, _ artifact: Artifact, resultID: UUID? = nil) -> T? {
-            guard let data = readData(artifact, resultID: resultID) else { return nil }
-            do { return try JSONDecoder().decode(type, from: data) }
-            catch {
-                report(artifact, .decode, .invalidData)
+            guard let location = try? url(for: artifact, resultID: resultID) else { return nil }
+            let path = location.path
+            let typeID = ObjectIdentifier(type)
+
+            var st = stat()
+            let stamp: FileStamp?
+            if lstat(path, &st) == 0 {
+                let current = FileStamp(st)
+                cacheLock.lock()
+                if let cached = readCache[path], cached.stamp == current, cached.typeID == typeID {
+                    cacheLock.unlock()
+                    return cached.value as? T
+                }
+                cacheLock.unlock()
+                stamp = current
+            } else {
+                if errno == ENOENT {
+                    invalidateCache(at: path)
+                    return nil
+                }
+                invalidateCache(at: path)
+                stamp = nil
+            }
+
+            guard let data = try? perform(.read, on: artifact, { try Data(contentsOf: location) }) else {
+                invalidateCache(at: path)
                 return nil
             }
+            let decoded: T?
+            do {
+                coderLock.lock()
+                defer { coderLock.unlock() }
+                decoded = try decoder.decode(type, from: data)
+            } catch {
+                report(artifact, .decode, .invalidData)
+                decoded = nil
+            }
+            if let stamp {
+                cacheLock.lock()
+                if readCache.count >= maxCacheEntries {
+                    readCache.removeAll(keepingCapacity: true)
+                }
+                readCache[path] = CacheEntry(stamp: stamp, typeID: typeID, value: decoded)
+                cacheLock.unlock()
+            }
+            return decoded
         }
 
         static func encode<T: Encodable>(_ value: T, for artifact: Artifact) throws -> Data {
-            do { return try JSONEncoder().encode(value) }
-            catch {
+            do {
+                coderLock.lock()
+                defer { coderLock.unlock() }
+                return try encoder.encode(value)
+            } catch {
                 report(artifact, .encode, .invalidData)
                 throw error
             }
         }
 
         private static func writeData(_ data: Data, at location: URL, for artifact: Artifact) throws {
+            invalidateCache(at: location.path)
             try perform(.write, on: artifact) {
                 #if VOICE_HANDOFF_VALIDATION
                 try data.write(to: location, options: .atomic)
@@ -581,6 +657,7 @@ extension VoiceHandoff {
 
         static func remove(_ artifact: Artifact) throws {
             let location = try url(for: artifact)
+            invalidateCache(at: location.path)
             try perform(.remove, on: artifact) { try FileManager.default.removeItem(at: location) }
         }
 
@@ -675,6 +752,30 @@ enum VoiceDebugLog {
 
     private static let levelKey = "voiceDebugLogLevel"
     private static let maxBytes = 65_536
+    #if os(iOS)
+    private static let sharedDefaults = L10n.sharedDefaults
+    #else
+    private static let sharedDefaults = UserDefaults(suiteName: voiceAppGroup)
+    #endif
+    private static let logQueue = DispatchQueue(label: "local.yah.voice-debug-log", qos: .utility)
+    private static let levelLock = NSLock()
+    private static var cachedMinimumLevel: Level?
+    private static let levelObserverInstalled: Void = {
+        NotificationCenter.default.addObserver(
+            forName: UserDefaults.didChangeNotification,
+            object: sharedDefaults,
+            queue: nil
+        ) { _ in
+            levelLock.lock()
+            cachedMinimumLevel = nil
+            levelLock.unlock()
+        }
+    }()
+    private static let exitFlushRegistered: Void = {
+        atexit {
+            VoiceDebugLog.flush()
+        }
+    }()
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "HH:mm:ss.SSS"
@@ -683,15 +784,34 @@ enum VoiceDebugLog {
 
     static var minimumLevel: Level {
         get {
-            guard let defaults = UserDefaults(suiteName: voiceAppGroup),
-                  defaults.object(forKey: levelKey) != nil,
-                  let level = Level(rawValue: defaults.integer(forKey: levelKey)) else {
-                return .warning
+            _ = levelObserverInstalled
+            levelLock.lock()
+            if let cachedMinimumLevel {
+                levelLock.unlock()
+                return cachedMinimumLevel
             }
-            return level
+            levelLock.unlock()
+
+            let resolved: Level
+            if let defaults = sharedDefaults,
+               defaults.object(forKey: levelKey) != nil,
+               let level = Level(rawValue: defaults.integer(forKey: levelKey)) {
+                resolved = level
+            } else {
+                resolved = .warning
+            }
+
+            levelLock.lock()
+            cachedMinimumLevel = resolved
+            levelLock.unlock()
+            return resolved
         }
         set {
-            UserDefaults(suiteName: voiceAppGroup)?.set(newValue.rawValue, forKey: levelKey)
+            _ = levelObserverInstalled
+            sharedDefaults?.set(newValue.rawValue, forKey: levelKey)
+            levelLock.lock()
+            cachedMinimumLevel = newValue
+            levelLock.unlock()
         }
     }
 
@@ -719,36 +839,48 @@ enum VoiceDebugLog {
     static func warning(_ source: String, _ message: String) { record(.warning, source, message) }
     static func error(_ source: String, _ message: String) { record(.error, source, message) }
 
+    static func flush() {
+        logQueue.sync {}
+    }
+
     static func record(_ level: Level, _ source: String, _ message: String) {
         guard level >= minimumLevel else { return }
-        withLogLock(LOCK_EX) { url in
-            let line = "\(formatter.string(from: Date())) [\(level.tag)] [\(source)] \(message)\n"
-            let data = Data(line.utf8)
-            guard data.count <= maxBytes else { return }
-            var combined = (try? Data(contentsOf: url)) ?? Data()
-            combined.append(data)
-            if combined.count > maxBytes {
-                let tail = combined.suffix(maxBytes)
-                if let newline = tail.dropLast().firstIndex(of: 0x0A) {
-                    combined = Data(tail[tail.index(after: newline)...])
-                } else {
-                    combined = data
+        _ = exitFlushRegistered
+        let timestamp = Date()
+        logQueue.async {
+            withLogLock(LOCK_EX) { url in
+                let line = "\(formatter.string(from: timestamp)) [\(level.tag)] [\(source)] \(message)\n"
+                let data = Data(line.utf8)
+                guard data.count <= maxBytes else { return }
+                var combined = (try? Data(contentsOf: url)) ?? Data()
+                combined.append(data)
+                if combined.count > maxBytes {
+                    let tail = combined.suffix(maxBytes)
+                    if let newline = tail.dropLast().firstIndex(of: 0x0A) {
+                        combined = Data(tail[tail.index(after: newline)...])
+                    } else {
+                        combined = data
+                    }
                 }
+                try? combined.write(to: url, options: .atomic)
             }
-            try? combined.write(to: url, options: .atomic)
         }
     }
 
     static func read() -> String {
-        withLogLock(LOCK_SH) { url in
-            guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return "" }
-            return text
-        } ?? ""
+        logQueue.sync {
+            withLogLock(LOCK_SH) { url in
+                guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return "" }
+                return text
+            } ?? ""
+        }
     }
 
     static func clear() {
-        withLogLock(LOCK_EX) { url in
-            try? FileManager.default.removeItem(at: url)
+        logQueue.sync {
+            withLogLock(LOCK_EX) { url in
+                try? FileManager.default.removeItem(at: url)
+            }
         }
     }
 }

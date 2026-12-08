@@ -53,21 +53,41 @@ struct VoiceConfiguration: Codable, Equatable {
     }
 
     var provider: Provider
-    var apiKey: String
-    var endpoint: String
-    var model: String
-    var language: String
-    var polishTranscript: Bool
     var profiles: [String: ProviderSettings]
+
+    private var activeSettings: ProviderSettings {
+        get { profiles[provider.rawValue] ?? .defaults(for: provider) }
+        set { profiles[provider.rawValue] = newValue }
+    }
+
+    var apiKey: String {
+        get { activeSettings.apiKey }
+        set { activeSettings.apiKey = newValue }
+    }
+
+    var endpoint: String {
+        get { activeSettings.endpoint }
+        set { activeSettings.endpoint = newValue }
+    }
+
+    var model: String {
+        get { activeSettings.model }
+        set { activeSettings.model = newValue }
+    }
+
+    var language: String {
+        get { activeSettings.language }
+        set { activeSettings.language = newValue }
+    }
+
+    var polishTranscript: Bool {
+        get { activeSettings.polishTranscript }
+        set { activeSettings.polishTranscript = newValue }
+    }
 
     static let defaults = VoiceConfiguration(
         provider: .elevenLabs,
-        apiKey: "",
-        endpoint: Provider.elevenLabs.defaultEndpoint,
-        model: Provider.elevenLabs.defaultModel,
-        language: "zh",
-        polishTranscript: false,
-        profiles: [:]
+        profiles: [Provider.elevenLabs.rawValue: .defaults(for: .elevenLabs)]
     )
 
     var supportsTranscriptCleanup: Bool {
@@ -76,85 +96,60 @@ struct VoiceConfiguration: Codable, Equatable {
 
     mutating func switchProvider(to newProvider: Provider) {
         guard newProvider != provider else { return }
-        profiles[provider.rawValue] = ProviderSettings(
-            apiKey: apiKey,
-            endpoint: endpoint,
-            model: model,
-            language: language,
-            polishTranscript: polishTranscript
-        )
-        let target = profiles[newProvider.rawValue] ?? .defaults(for: newProvider, language: language)
+        let currentLanguage = language
+        if profiles[provider.rawValue] == nil {
+            profiles[provider.rawValue] = .defaults(for: provider, language: currentLanguage)
+        }
+        var target = profiles[newProvider.rawValue] ?? .defaults(for: newProvider, language: currentLanguage)
+        if newProvider != .elevenLabs {
+            target.polishTranscript = false
+        }
         provider = newProvider
-        apiKey = target.apiKey
-        endpoint = target.endpoint
-        model = target.model
-        language = target.language
-        polishTranscript = newProvider == .elevenLabs ? target.polishTranscript : false
+        profiles[newProvider.rawValue] = target
     }
 
-    private init(
-        provider: Provider,
-        apiKey: String,
-        endpoint: String,
-        model: String,
-        language: String,
-        polishTranscript: Bool,
-        profiles: [String: ProviderSettings]
-    ) {
+    private init(provider: Provider, profiles: [String: ProviderSettings]) {
         self.provider = provider
-        self.apiKey = apiKey
-        self.endpoint = endpoint
-        self.model = model
-        self.language = language
-        self.polishTranscript = polishTranscript
         self.profiles = profiles
     }
 
     private enum CodingKeys: String, CodingKey {
-        case provider, apiKey, endpoint, model, language, polishTranscript, profiles
+        case provider, profiles
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
+        case apiKey, endpoint, model, language, polishTranscript
     }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        provider = try values.decode(Provider.self, forKey: .provider)
-        apiKey = try values.decode(String.self, forKey: .apiKey)
-        endpoint = try values.decode(String.self, forKey: .endpoint)
-        model = try values.decode(String.self, forKey: .model)
-        language = try values.decode(String.self, forKey: .language)
-        let savedPolish = try values.decodeIfPresent(Bool.self, forKey: .polishTranscript)
-        polishTranscript = savedPolish ?? false
-        // Upgrade the previous default while preserving custom endpoints and newly saved model choices.
-        if savedPolish == nil, endpoint == Self.defaults.endpoint, model == "scribe_v2" {
-            model = Self.defaults.model
-        }
+        let decodedProvider = try values.decode(Provider.self, forKey: .provider)
         var decodedProfiles = (try? values.decodeIfPresent([String: ProviderSettings].self, forKey: .profiles)) ?? [:]
-        decodedProfiles[provider.rawValue] = ProviderSettings(
-            apiKey: apiKey,
-            endpoint: endpoint,
-            model: model,
-            language: language,
-            polishTranscript: polishTranscript
-        )
-        profiles = decodedProfiles
-    }
 
-    func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(provider, forKey: .provider)
-        try container.encode(apiKey, forKey: .apiKey)
-        try container.encode(endpoint, forKey: .endpoint)
-        try container.encode(model, forKey: .model)
-        try container.encode(language, forKey: .language)
-        try container.encode(polishTranscript, forKey: .polishTranscript)
-        var syncedProfiles = profiles
-        syncedProfiles[provider.rawValue] = ProviderSettings(
-            apiKey: apiKey,
-            endpoint: endpoint,
-            model: model,
-            language: language,
-            polishTranscript: polishTranscript
-        )
-        try container.encode(syncedProfiles, forKey: .profiles)
+        let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+        if legacy.contains(.apiKey) {
+            let apiKey = try legacy.decode(String.self, forKey: .apiKey)
+            let endpoint = try legacy.decode(String.self, forKey: .endpoint)
+            var model = try legacy.decode(String.self, forKey: .model)
+            let language = try legacy.decode(String.self, forKey: .language)
+            let savedPolish = try legacy.decodeIfPresent(Bool.self, forKey: .polishTranscript)
+            // Upgrade the previous default while preserving custom endpoints and newly saved model choices.
+            if savedPolish == nil, endpoint == Provider.elevenLabs.defaultEndpoint, model == "scribe_v2" {
+                model = Provider.elevenLabs.defaultModel
+            }
+            decodedProfiles[decodedProvider.rawValue] = ProviderSettings(
+                apiKey: apiKey,
+                endpoint: endpoint,
+                model: model,
+                language: language,
+                polishTranscript: savedPolish ?? false
+            )
+        } else if decodedProfiles[decodedProvider.rawValue] == nil {
+            decodedProfiles[decodedProvider.rawValue] = .defaults(for: decodedProvider)
+        }
+
+        self.provider = decodedProvider
+        self.profiles = decodedProfiles
     }
 
     var hasValidEndpoint: Bool {

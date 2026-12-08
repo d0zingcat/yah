@@ -45,23 +45,9 @@ struct InputStatisticsHeatmap {
         normalized.minimumDaysInFirstWeek = 4
         let calendar = normalized
 
-        func date(forDayKey key: Int) -> Date? {
-            var parts = DateComponents()
-            parts.year = key / 10_000
-            parts.month = (key / 100) % 100
-            parts.day = key % 100
-            parts.hour = 12
-            return calendar.date(from: parts)
-        }
-
-        func dayKey(for date: Date) -> Int {
-            let parts = calendar.dateComponents([.year, .month, .day], from: date)
-            return (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
-        }
-
         self.weeks = weeks
         self.today = today
-        guard weeks > 0, let todayDate = date(forDayKey: today) else {
+        guard weeks > 0, let todayDate = InputStatisticsStore.date(forDayKey: today, calendar: calendar) else {
             self.columns = []
             self.monthLabels = []
             self.activeDays = 0
@@ -88,7 +74,7 @@ struct InputStatisticsHeatmap {
             var cells: [(key: Int, total: Int)?] = []
             for row in 0..<7 {
                 let date = calendar.date(byAdding: .day, value: row, to: monday) ?? monday
-                let key = dayKey(for: date)
+                let key = InputStatisticsStore.dayKey(for: date, calendar: calendar)
                 guard key <= today else {
                     cells.append(nil)
                     continue
@@ -183,16 +169,16 @@ struct InputStatisticsHeatmap {
         let totalsByKey = Dictionary(uniqueKeysWithValues: ordered.map { ($0.key, $0.total) })
         var cursor = today
         if (totalsByKey[today] ?? 0) == 0,
-           let todayDate = date(forDayKey: today),
+           let todayDate = InputStatisticsStore.date(forDayKey: today, calendar: calendar),
            let yesterday = calendar.date(byAdding: .day, value: -1, to: todayDate) {
-            cursor = dayKey(for: yesterday)
+            cursor = InputStatisticsStore.dayKey(for: yesterday, calendar: calendar)
         }
         var currentStreak = 0
         while let total = totalsByKey[cursor], total > 0 {
             currentStreak += 1
-            guard let date = date(forDayKey: cursor),
+            guard let date = InputStatisticsStore.date(forDayKey: cursor, calendar: calendar),
                   let previous = calendar.date(byAdding: .day, value: -1, to: date) else { break }
-            let previousKey = dayKey(for: previous)
+            let previousKey = InputStatisticsStore.dayKey(for: previous, calendar: calendar)
             guard totalsByKey[previousKey] != nil else { break }
             cursor = previousKey
         }
@@ -230,10 +216,14 @@ enum InputStatisticsError: LocalizedError {
 enum InputStatisticsStore {
     private static let group = "group.local.yah.voice"
     private static let queue = DispatchQueue(label: "local.yah.input-statistics", qos: .utility)
+    private static let sharedSyncDebounceInterval: TimeInterval = 5.0
     private static let syncStateLock = NSLock()
     private static var sharedSyncEnabled = true
     private static var localDirectoryOverride: URL?
     private static var sharedDirectoryOverride: URL?
+    // Owned exclusively by `queue`.
+    private static var cachedLocalDatabase: (url: URL, db: StatisticsDatabase)?
+    private static var sharedSyncWorkItem: DispatchWorkItem?
 
     private static var isSharedSyncEnabled: Bool {
         syncStateLock.lock()
@@ -260,37 +250,63 @@ enum InputStatisticsStore {
         localDirectoryOverride = local
         sharedDirectoryOverride = shared
         syncStateLock.unlock()
+        queue.sync {
+            sharedSyncWorkItem?.cancel()
+            sharedSyncWorkItem = nil
+            cachedLocalDatabase?.db.close()
+            cachedLocalDatabase = nil
+        }
+    }
+
+    static func syncNow(disableSharedSyncAfter: Bool = false) {
+        syncStateLock.lock()
+        let shouldSync = sharedSyncEnabled
+        if disableSharedSyncAfter {
+            sharedSyncEnabled = false
+        }
+        syncStateLock.unlock()
+        guard shouldSync else { return }
+        queue.async {
+            sharedSyncWorkItem?.cancel()
+            sharedSyncWorkItem = nil
+            performSharedMigration(allowWhenDisabled: disableSharedSyncAfter)
+        }
     }
 
     static func syncPendingToShared() {
-        guard isSharedSyncEnabled else { return }
-        queue.async {
-            guard isSharedSyncEnabled else { return }
-            do {
-                guard let local = try openLocalDatabase() else { return }
-                let hasPending: Bool
+        syncNow()
+    }
+
+    private static func scheduleCoalescedSharedSyncOnQueue() {
+        guard isSharedSyncEnabled, sharedSyncWorkItem == nil else { return }
+        let workItem = DispatchWorkItem {
+            sharedSyncWorkItem = nil
+            performSharedMigration(allowWhenDisabled: false)
+        }
+        sharedSyncWorkItem = workItem
+        queue.asyncAfter(deadline: .now() + sharedSyncDebounceInterval, execute: workItem)
+    }
+
+    private static func performSharedMigration(allowWhenDisabled: Bool) {
+        guard allowWhenDisabled || isSharedSyncEnabled else { return }
+        do {
+            guard let local = try localDatabase() else { return }
+            let hasPending = !(try local.pendingRecords().isEmpty)
+            guard hasPending else { return }
+            _ = withSharedSyncActivity(allowWhenDisabled: allowWhenDisabled) {
                 do {
-                    hasPending = !(try local.pendingRecords().isEmpty)
-                    local.close()
+                    guard let shared = try openSharedDatabase() else { return }
+                    defer { shared.close() }
+                    guard let local = try localDatabase() else { return }
+                    _ = try migrate(local: local, into: shared)
                 } catch {
-                    local.close()
-                    throw error
+                    NSLog("Yah input statistics sync failed: %@", error.localizedDescription)
                 }
-                guard hasPending else { return }
-                _ = withSharedSyncActivity {
-                    do {
-                        guard let shared = try openSharedDatabase() else { return }
-                        defer { shared.close() }
-                        guard let local = try openLocalDatabase() else { return }
-                        defer { local.close() }
-                        _ = try migrate(local: local, into: shared)
-                    } catch {
-                        NSLog("Yah input statistics sync failed: %@", error.localizedDescription)
-                    }
-                }
-            } catch {
-                NSLog("Yah input statistics sync failed: %@", error.localizedDescription)
             }
+        } catch {
+            cachedLocalDatabase?.db.close()
+            cachedLocalDatabase = nil
+            NSLog("Yah input statistics sync failed: %@", error.localizedDescription)
         }
     }
 
@@ -303,19 +319,29 @@ enum InputStatisticsStore {
     static func dayKey(for date: Date = Date(), timeZone: TimeZone = .current) -> Int {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
+        return dayKey(for: date, calendar: calendar)
+    }
+
+    static func dayKey(for date: Date, calendar: Calendar) -> Int {
         let parts = calendar.dateComponents([.year, .month, .day], from: date)
         return (parts.year ?? 0) * 10_000 + (parts.month ?? 0) * 100 + (parts.day ?? 0)
     }
 
-    static func date(forDayKey key: Int) -> Date? {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
+    static func date(forDayKey key: Int, calendar: Calendar? = nil) -> Date? {
+        let resolvedCalendar: Calendar
+        if let calendar {
+            resolvedCalendar = calendar
+        } else {
+            var gregorian = Calendar(identifier: .gregorian)
+            gregorian.timeZone = .current
+            resolvedCalendar = gregorian
+        }
         var parts = DateComponents()
         parts.year = key / 10_000
         parts.month = (key / 100) % 100
         parts.day = key % 100
         parts.hour = 12
-        return calendar.date(from: parts)
+        return resolvedCalendar.date(from: parts)
     }
 
     static func level(for total: Int) -> Int {
@@ -335,26 +361,15 @@ enum InputStatisticsStore {
             do {
                 let typed = source == .typed ? count : 0
                 let voice = source == .voice ? count : 0
-                if let local = try openLocalDatabase() {
+                if let local = try localDatabase() {
                     do {
                         try local.recordSource(day: day, typed: typed, voice: voice)
-                        local.close()
                     } catch {
-                        local.close()
+                        cachedLocalDatabase?.db.close()
+                        cachedLocalDatabase = nil
                         throw error
                     }
-                    guard isSharedSyncEnabled else { return }
-                    _ = withSharedSyncActivity {
-                        do {
-                            guard let shared = try openSharedDatabase() else { return }
-                            defer { shared.close() }
-                            guard let local = try openLocalDatabase() else { return }
-                            defer { local.close() }
-                            _ = try migrate(local: local, into: shared)
-                        } catch {
-                            NSLog("Yah input statistics write failed: %@", error.localizedDescription)
-                        }
-                    }
+                    scheduleCoalescedSharedSyncOnQueue()
                     return
                 }
                 guard isSharedSyncEnabled else { return }
@@ -385,8 +400,7 @@ enum InputStatisticsStore {
                         return
                     }
                     defer { shared.close() }
-                    if let local = try openLocalDatabase() {
-                        defer { local.close() }
+                    if let local = try localDatabase() {
                         _ = try migrate(local: local, into: shared)
                     }
                     resultBox.set(.success(InputStatisticsSnapshot(
@@ -403,8 +417,7 @@ enum InputStatisticsStore {
             }
             if !ranShared {
                 do {
-                    if let local = try openLocalDatabase() {
-                        defer { local.close() }
+                    if let local = try localDatabase() {
                         completion(.success(InputStatisticsSnapshot(
                             days: try local.days(),
                             sharedStorageAvailable: false
@@ -413,6 +426,8 @@ enum InputStatisticsStore {
                         completion(.success(InputStatisticsSnapshot(days: [:], sharedStorageAvailable: false)))
                     }
                 } catch {
+                    cachedLocalDatabase?.db.close()
+                    cachedLocalDatabase = nil
                     completion(.failure(error))
                 }
             }
@@ -434,15 +449,23 @@ enum InputStatisticsStore {
         return try StatisticsDatabase(url: directory.appendingPathComponent("input-statistics.sqlite"), isShared: true)
     }
 
-    private static func openLocalDatabase() throws -> StatisticsDatabase? {
+    private static func localDatabase() throws -> StatisticsDatabase? {
         syncStateLock.lock()
         let override = localDirectoryOverride
         syncStateLock.unlock()
         guard let directory = override ?? FileManager.default.urls(
             for: .applicationSupportDirectory, in: .userDomainMask
         ).first else { return nil }
+        let url = directory.appendingPathComponent("input-statistics.sqlite")
+        if let cached = cachedLocalDatabase, cached.url == url {
+            return cached.db
+        }
+        cachedLocalDatabase?.db.close()
+        cachedLocalDatabase = nil
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return try StatisticsDatabase(url: directory.appendingPathComponent("input-statistics.sqlite"), isShared: false)
+        let db = try StatisticsDatabase(url: url, isShared: false)
+        cachedLocalDatabase = (url, db)
+        return db
     }
 
     private static func migrate(local: StatisticsDatabase, into shared: StatisticsDatabase) throws -> Int {
@@ -455,13 +478,16 @@ enum InputStatisticsStore {
     }
 
     @discardableResult
-    private static func withSharedSyncActivity(_ work: @escaping @Sendable () -> Void) -> Bool {
-        guard isSharedSyncEnabled else { return false }
+    private static func withSharedSyncActivity(
+        allowWhenDisabled: Bool = false,
+        _ work: @escaping @Sendable () -> Void
+    ) -> Bool {
+        guard allowWhenDisabled || isSharedSyncEnabled else { return false }
         #if os(iOS)
         let state = ExpiringActivityState()
         ProcessInfo.processInfo.performExpiringActivity(withReason: "InputStatisticsSharedSync") { expired in
             defer { state.finish(expired: expired) }
-            guard !expired, isSharedSyncEnabled, state.beginIfAllowed() else { return }
+            guard !expired, (allowWhenDisabled || isSharedSyncEnabled), state.beginIfAllowed() else { return }
             work()
         }
         state.wait()
@@ -546,6 +572,14 @@ final class StatisticsDatabase {
     }
 
     private var handle: OpaquePointer?
+    private var addStatement: OpaquePointer?
+    private var pendingUpsertStatement: OpaquePointer?
+    private var pendingSelectStatement: OpaquePointer?
+    private var clearPendingStatement: OpaquePointer?
+    private var watermarkSelectStatement: OpaquePointer?
+    private var watermarkUpsertStatement: OpaquePointer?
+    private var daysSelectStatement: OpaquePointer?
+    private var cachedSourceID: String?
 
     init(url: URL, isShared: Bool) throws {
         var database: OpaquePointer?
@@ -608,6 +642,13 @@ final class StatisticsDatabase {
     }
 
     func close() {
+        finalize(&addStatement)
+        finalize(&pendingUpsertStatement)
+        finalize(&pendingSelectStatement)
+        finalize(&clearPendingStatement)
+        finalize(&watermarkSelectStatement)
+        finalize(&watermarkUpsertStatement)
+        finalize(&daysSelectStatement)
         guard let handle else { return }
         sqlite3_close(handle)
         self.handle = nil
@@ -622,23 +663,28 @@ final class StatisticsDatabase {
     func recordSource(day: Int, typed: Int, voice: Int) throws {
         try transaction {
             try add(day: day, typed: typed, voice: voice)
-            let pending = try prepare("""
+            let pending = try cachedStatement(&pendingUpsertStatement, sql: """
                 INSERT INTO pending (day, version) VALUES (?, 1)
                 ON CONFLICT(day) DO UPDATE SET version = version + 1
                 """)
-            defer { sqlite3_finalize(pending) }
+            defer {
+                sqlite3_reset(pending)
+                sqlite3_clear_bindings(pending)
+            }
             sqlite3_bind_int64(pending, 1, sqlite3_int64(day))
             try stepDone(pending)
         }
     }
 
     func sourceID() throws -> String {
+        if let cachedSourceID { return cachedSourceID }
         let query = try prepare("SELECT value FROM metadata WHERE key = 'source-id'")
         defer { sqlite3_finalize(query) }
         let status = sqlite3_step(query)
         if status == SQLITE_ROW, let rawValue = sqlite3_column_text(query, 0) {
             let value = String(cString: rawValue)
             guard sqlite3_step(query) == SQLITE_DONE else { throw databaseError() }
+            cachedSourceID = value
             return value
         }
         guard status == SQLITE_DONE else { throw databaseError() }
@@ -653,16 +699,20 @@ final class StatisticsDatabase {
               let rawResolved = sqlite3_column_text(resolved, 0) else { throw databaseError() }
         let sourceID = String(cString: rawResolved)
         guard sqlite3_step(resolved) == SQLITE_DONE else { throw databaseError() }
+        cachedSourceID = sourceID
         return sourceID
     }
 
     func pendingRecords() throws -> [PendingRecord] {
-        let statement = try prepare("""
+        let statement = try cachedStatement(&pendingSelectStatement, sql: """
             SELECT pending.day, pending.version, days.typed, days.voice
             FROM pending
             JOIN days ON days.day = pending.day
             """)
-        defer { sqlite3_finalize(statement) }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         var records: [PendingRecord] = []
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
@@ -680,15 +730,22 @@ final class StatisticsDatabase {
 
     func merge(_ records: [PendingRecord], sourceID: String) throws -> [PendingRecord] {
         try transaction {
-            let query = try prepare("SELECT typed, voice FROM watermarks WHERE source_id = ? AND day = ?")
-            defer { sqlite3_finalize(query) }
-            let upsert = try prepare("""
+            let query = try cachedStatement(
+                &watermarkSelectStatement,
+                sql: "SELECT typed, voice FROM watermarks WHERE source_id = ? AND day = ?"
+            )
+            let upsert = try cachedStatement(&watermarkUpsertStatement, sql: """
                 INSERT INTO watermarks (source_id, day, typed, voice) VALUES (?, ?, ?, ?)
                 ON CONFLICT(source_id, day) DO UPDATE SET
                     typed = MAX(typed, excluded.typed),
                     voice = MAX(voice, excluded.voice)
                 """)
-            defer { sqlite3_finalize(upsert) }
+            defer {
+                sqlite3_reset(query)
+                sqlite3_clear_bindings(query)
+                sqlite3_reset(upsert)
+                sqlite3_clear_bindings(upsert)
+            }
             for record in records {
                 sqlite3_reset(query)
                 sqlite3_clear_bindings(query)
@@ -724,7 +781,7 @@ final class StatisticsDatabase {
     func clearPending(_ records: [PendingRecord]) throws {
         guard !records.isEmpty else { return }
         try transaction {
-            let statement = try prepare("""
+            let statement = try cachedStatement(&clearPendingStatement, sql: """
                 DELETE FROM pending
                 WHERE day = ? AND version = ?
                   AND EXISTS (
@@ -732,7 +789,10 @@ final class StatisticsDatabase {
                     WHERE days.day = pending.day AND days.typed = ? AND days.voice = ?
                   )
                 """)
-            defer { sqlite3_finalize(statement) }
+            defer {
+                sqlite3_reset(statement)
+                sqlite3_clear_bindings(statement)
+            }
             for record in records {
                 sqlite3_reset(statement)
                 sqlite3_clear_bindings(statement)
@@ -746,8 +806,11 @@ final class StatisticsDatabase {
     }
 
     func days() throws -> [Int: InputStatisticsDay] {
-        let statement = try prepare("SELECT day, typed, voice FROM days")
-        defer { sqlite3_finalize(statement) }
+        let statement = try cachedStatement(&daysSelectStatement, sql: "SELECT day, typed, voice FROM days")
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         var result: [Int: InputStatisticsDay] = [:]
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
@@ -764,17 +827,37 @@ final class StatisticsDatabase {
     }
 
     private func add(day: Int, typed: Int, voice: Int) throws {
-        let statement = try prepare("""
+        let statement = try cachedStatement(&addStatement, sql: """
             INSERT INTO days (day, typed, voice) VALUES (?, ?, ?)
             ON CONFLICT(day) DO UPDATE SET
                 typed = typed + excluded.typed,
                 voice = voice + excluded.voice
             """)
-        defer { sqlite3_finalize(statement) }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         sqlite3_bind_int64(statement, 1, sqlite3_int64(day))
         sqlite3_bind_int64(statement, 2, sqlite3_int64(typed))
         sqlite3_bind_int64(statement, 3, sqlite3_int64(voice))
         try stepDone(statement)
+    }
+
+    private func cachedStatement(_ storage: inout OpaquePointer?, sql: String) throws -> OpaquePointer {
+        if let existing = storage {
+            sqlite3_reset(existing)
+            sqlite3_clear_bindings(existing)
+            return existing
+        }
+        let prepared = try prepare(sql)
+        storage = prepared
+        return prepared
+    }
+
+    private func finalize(_ storage: inout OpaquePointer?) {
+        guard let statement = storage else { return }
+        sqlite3_finalize(statement)
+        storage = nil
     }
 
     private func transaction(_ body: () throws -> Void) throws {

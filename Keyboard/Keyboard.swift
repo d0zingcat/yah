@@ -1024,8 +1024,7 @@ final class KeyboardController: UIInputViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        InputStatisticsStore.setSharedSyncEnabled(false)
-        InputStatisticsStore.drainSharedWork()
+        InputStatisticsStore.syncNow(disableSharedSyncAfter: true)
         if isDiagnosticsActive {
             CrashDiagnostics.markInactive()
             isDiagnosticsActive = false
@@ -2828,14 +2827,21 @@ private struct KeyboardAppearance {
 // Store only opaque recording, result and document IDs in the extension's own sandbox.
 // Exclusive creation prevents two keyboard instances from inserting one result twice.
 private enum VoiceDelivery {
-    private static let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
-        .first?.appendingPathComponent("YahVoiceDelivery", isDirectory: true)
+    private static let ensuredDirectory: URL? = {
+        guard let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first?.appendingPathComponent("YahVoiceDelivery", isDirectory: true) else { return nil }
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        } catch {
+            return nil
+        }
+    }()
+    private static let encoder = JSONEncoder()
+    private static let decoder = JSONDecoder()
 
     private static func file(_ prefix: String, _ id: UUID) -> URL? {
-        guard let directory else { return nil }
-        do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
-        catch { return nil }
-        return directory.appendingPathComponent(prefix + id.uuidString)
+        ensuredDirectory?.appendingPathComponent(prefix + id.uuidString)
     }
 
     static func origin(for recording: UUID) -> UUID? {
@@ -2853,7 +2859,7 @@ private enum VoiceDelivery {
     }
 
     static func recordings(in document: UUID?) -> [UUID] {
-        guard let directory, let files = try? FileManager.default.contentsOfDirectory(
+        guard let directory = ensuredDirectory, let files = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.creationDateKey]) else { return [] }
         return files.compactMap { url -> (UUID, Date)? in
             let name = url.lastPathComponent
@@ -2895,7 +2901,7 @@ private enum VoiceDelivery {
     }
 
     static func prune() {
-        guard let directory, let urls = try? FileManager.default.contentsOfDirectory(
+        guard let directory = ensuredDirectory, let urls = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.creationDateKey]) else { return }
         let cutoff = Date().addingTimeInterval(-86_400)
         for url in urls {
@@ -2916,13 +2922,13 @@ private enum VoiceDelivery {
         guard let url = file("armed-origin-", launchID) else { throw CocoaError(.fileWriteNoPermission) }
         let now = Date()
         let origin = ArmedOrigin(launchID: launchID, document: document, issued: now, expires: now.addingTimeInterval(lifetime))
-        try JSONEncoder().encode(origin).write(to: url, options: .atomic)
+        try encoder.encode(origin).write(to: url, options: .atomic)
     }
 
     static func armedOrigin(for launchID: UUID) -> ArmedOrigin? {
         guard let url = file("armed-origin-", launchID),
               let data = try? Data(contentsOf: url),
-              let origin = try? JSONDecoder().decode(ArmedOrigin.self, from: data),
+              let origin = try? decoder.decode(ArmedOrigin.self, from: data),
               origin.launchID == launchID, origin.expires > Date() else { return nil }
         return origin
     }

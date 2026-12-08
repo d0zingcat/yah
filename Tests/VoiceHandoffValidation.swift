@@ -198,6 +198,7 @@ enum VoiceHandoffValidation {
         VoiceDebugLog.warning("validation", "while locked")
         let elapsed = DispatchTime.now().uptimeNanoseconds - started
         precondition(elapsed < 250_000_000, "Optional logging blocked on another process")
+        VoiceDebugLog.flush()
         precondition(holder.isRunning)
         holder.terminate()
         holder.waitUntilExit()

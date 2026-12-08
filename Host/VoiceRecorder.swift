@@ -47,8 +47,6 @@ private struct StandbyLevelMeter {
 }
 
 enum StandbyAudioStrategy: String, CaseIterable, Identifiable {
-    case engineInputMute
-    case recorderPause
     case engineAlwaysOn
     case pictureInPicture
 
@@ -74,14 +72,8 @@ enum StandbyAudioStrategy: String, CaseIterable, Identifiable {
             L10n.text("灵动岛模式（极速起录）", "Dynamic Island (Instant start)")
         case .pictureInPicture:
             L10n.text("画中画模式（待机不占麦克风）", "Picture in Picture (No mic in standby)")
-        case .engineInputMute:
-            "A: 引擎常开 + setInputMuted"
-        case .recorderPause:
-            "B: AVAudioRecorder.pause 复用"
         }
     }
-
-    var displayName: String { title }
 }
 
 enum VoiceRecorderError: LocalizedError {
@@ -108,18 +100,21 @@ enum VoiceRecorderError: LocalizedError {
 private final class StandbyCapture: @unchecked Sendable {
     enum Boundary { case expired, segmentLimit(UUID), failed(UUID) }
 
-    private final class Segment {
+    private final class Segment: @unchecked Sendable {
         let id = UUID()
         let openedAt = mach_absolute_time()
         let limit: TimeInterval
         let url: URL
-        let converter: AVAudioConverter
-        let output: AVAudioFormat
-        var file: AVAudioFile?
+        private let converter: AVAudioConverter
+        private let output: AVAudioFormat
+        private let cancelLock = NSLock()
+        private let meterLock = NSLock()
+        private var cancelled = false
+        private var file: AVAudioFile?
         var stopped = false
-        var failed = false
-        var frames: AVAudioFramePosition = 0
-        var meter: StandbyLevelMeter
+        private var failed = false
+        private var frames: AVAudioFramePosition = 0
+        private var meter: StandbyLevelMeter
 
         init(input: AVAudioFormat, maximum: TimeInterval, url: URL, settings: [String: Any]) throws {
             guard let output = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000, channels: 1, interleaved: false),
@@ -132,7 +127,37 @@ private final class StandbyCapture: @unchecked Sendable {
             self.meter = StandbyLevelMeter(sampleRate: output.sampleRate)
         }
 
-        func append(_ buffer: AVAudioPCMBuffer) throws {
+        var isCancelled: Bool {
+            cancelLock.lock()
+            defer { cancelLock.unlock() }
+            return cancelled
+        }
+
+        func markCancelled() {
+            cancelLock.lock()
+            cancelled = true
+            cancelLock.unlock()
+        }
+
+        func takeLevels() -> [Float] {
+            meterLock.lock()
+            defer { meterLock.unlock() }
+            return meter.takeLevels()
+        }
+
+        /// Executes on `writerQueue` only.
+        func write(_ buffer: AVAudioPCMBuffer) -> Bool {
+            guard !isCancelled, !failed else { return true }
+            do {
+                try append(buffer)
+                return true
+            } catch {
+                failed = true
+                return false
+            }
+        }
+
+        private func append(_ buffer: AVAudioPCMBuffer) throws {
             let needed = ceil(Double(buffer.frameLength) * output.sampleRate / buffer.format.sampleRate)
             guard let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: AVAudioFrameCount(needed) + 256) else {
                 throw VoiceRecorderError.recordingUnavailable
@@ -150,36 +175,50 @@ private final class StandbyCapture: @unchecked Sendable {
                 try file?.write(from: converted)
                 frames += AVAudioFramePosition(converted.frameLength)
                 if let samples = converted.floatChannelData?[0] {
+                    meterLock.lock()
                     meter.append(UnsafeBufferPointer(start: samples, count: Int(converted.frameLength)))
+                    meterLock.unlock()
                 }
             }
         }
 
-        func finish() throws {
-            guard frames > 0, let tail = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: 512) else {
-                throw VoiceRecorderError.noRecording
-            }
-            // Flush samples retained in the sample-rate converter before closing the file.
-            while true {
-                tail.frameLength = 0
-                var error: NSError?
-                let status = converter.convert(to: tail, error: &error) { _, state in
-                    state.pointee = .endOfStream
-                    return nil
+        /// Executes on `writerQueue` only.
+        func finish(keeping: Bool) -> Result<URL, Error> {
+            do {
+                guard keeping else { throw VoiceRecorderError.standbyEnded }
+                guard !failed else { throw VoiceRecorderError.recordingUnavailable }
+                guard frames > 0, let tail = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: 512) else {
+                    throw VoiceRecorderError.noRecording
                 }
-                guard status != .error && error == nil else { throw VoiceRecorderError.recordingUnavailable }
-                if tail.frameLength > 0 { try file?.write(from: tail) }
-                if status == .endOfStream || tail.frameLength == 0 { break }
+                // Flush samples retained in the sample-rate converter before closing the file.
+                while true {
+                    tail.frameLength = 0
+                    var error: NSError?
+                    let status = converter.convert(to: tail, error: &error) { _, state in
+                        state.pointee = .endOfStream
+                        return nil
+                    }
+                    guard status != .error && error == nil else { throw VoiceRecorderError.recordingUnavailable }
+                    if tail.frameLength > 0 { try file?.write(from: tail) }
+                    if status == .endOfStream || tail.frameLength == 0 { break }
+                }
+                file = nil
+                return .success(url)
+            } catch {
+                file = nil
+                try? FileManager.default.removeItem(at: url)
+                return .failure(error)
             }
-            file = nil
         }
     }
 
     private let lock = NSLock()
+    private let writerQueue = DispatchQueue(label: "local.yah.voice-recorder.writer", qos: .userInitiated)
     private let input: AVAudioFormat
     private var limit: TimeInterval
     private var notifiedExpiry = false
     private var current: Segment?
+    private var reportBoundary: (@Sendable (Boundary) -> Void)?
 
     init(input: AVAudioFormat, duration: TimeInterval) {
         self.input = input
@@ -196,49 +235,99 @@ private final class StandbyCapture: @unchecked Sendable {
     }
 
     func begin(url: URL, settings: [String: Any], maximum: TimeInterval) throws -> UUID {
+        let segment = try Segment(input: input, maximum: maximum, url: url, settings: settings)
         lock.lock()
         defer { lock.unlock() }
-        guard current == nil, ProcessInfo.processInfo.systemUptime < limit else { throw VoiceRecorderError.recordingUnavailable }
-        let segment = try Segment(input: input, maximum: maximum, url: url, settings: settings)
+        guard current == nil, ProcessInfo.processInfo.systemUptime < limit else {
+            segment.markCancelled()
+            writerQueue.async { _ = segment.finish(keeping: false) }
+            throw VoiceRecorderError.recordingUnavailable
+        }
         current = segment
         return segment.id
     }
 
     func install(on node: AVAudioInputNode, report: @escaping @Sendable (Boundary) -> Void) {
+        reportBoundary = report
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { [self] buffer, time in
             if let boundary = receive(buffer, at: time) { report(boundary) }
         }
     }
 
     func receive(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime) -> Boundary? {
+        let segment: Segment
         lock.lock()
-        defer { lock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
         if now >= limit {
-            guard !notifiedExpiry else { return nil }
+            let shouldNotify = !notifiedExpiry
             notifiedExpiry = true
-            return .expired
+            lock.unlock()
+            return shouldNotify ? .expired : nil
         }
-        guard let current, !current.stopped else { return nil }
+        guard let current, !current.stopped else {
+            lock.unlock()
+            return nil
+        }
         if now >= current.limit {
             current.stopped = true
-            return .segmentLimit(current.id)
+            let id = current.id
+            lock.unlock()
+            return .segmentLimit(id)
         }
         // A hardware buffer delivered after the button tap can begin before it.
-        guard time.isHostTimeValid, time.hostTime >= current.openedAt else { return nil }
-        do { try current.append(buffer) }
-        catch {
-            current.stopped = true
-            current.failed = true
-            return .failed(current.id)
+        guard time.isHostTimeValid, time.hostTime >= current.openedAt else {
+            lock.unlock()
+            return nil
+        }
+        segment = current
+        lock.unlock()
+
+        guard let copy = Self.copyBuffer(buffer) else { return nil }
+        writerQueue.async { [weak self] in
+            guard !segment.isCancelled else { return }
+            if !segment.write(copy) {
+                self?.reportBoundary?(.failed(segment.id))
+            }
         }
         return nil
     }
 
+    private static func copyBuffer(_ source: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
+        let frameCount = source.frameLength
+        guard frameCount > 0,
+              let copy = AVAudioPCMBuffer(pcmFormat: source.format, frameCapacity: frameCount) else {
+            return nil
+        }
+        copy.frameLength = frameCount
+        let channelCount = Int(source.format.channelCount)
+        if let src = source.floatChannelData, let dst = copy.floatChannelData {
+            let byteCount = Int(frameCount) * MemoryLayout<Float>.size
+            if source.format.isInterleaved {
+                memcpy(dst[0], src[0], byteCount * channelCount)
+            } else {
+                for ch in 0..<channelCount {
+                    memcpy(dst[ch], src[ch], byteCount)
+                }
+            }
+            return copy
+        }
+        let srcList = UnsafeMutableAudioBufferListPointer(source.mutableAudioBufferList)
+        let dstList = UnsafeMutableAudioBufferListPointer(copy.mutableAudioBufferList)
+        for index in 0..<min(srcList.count, dstList.count) {
+            if let srcData = srcList[index].mData, let dstData = dstList[index].mData {
+                let bytes = min(Int(srcList[index].mDataByteSize), Int(dstList[index].mDataByteSize))
+                memcpy(dstData, srcData, bytes)
+                dstList[index].mDataByteSize = UInt32(bytes)
+            }
+        }
+        return copy
+    }
+
     func takeLevels() -> [Float] {
         lock.lock()
-        defer { lock.unlock() }
-        return current?.meter.takeLevels() ?? []
+        let segment = current
+        lock.unlock()
+        return segment?.takeLevels() ?? []
     }
 
     func matches(_ id: UUID) -> Bool {
@@ -249,18 +338,16 @@ private final class StandbyCapture: @unchecked Sendable {
 
     func end(keeping: Bool) -> Result<URL, Error>? {
         lock.lock()
-        defer { lock.unlock() }
-        guard let segment = current else { return nil }
+        guard let segment = current else {
+            lock.unlock()
+            return nil
+        }
         current = nil
-        do {
-            guard keeping else { throw VoiceRecorderError.standbyEnded }
-            guard !segment.failed else { throw VoiceRecorderError.recordingUnavailable }
-            try segment.finish()
-            return .success(segment.url)
-        } catch {
-            segment.file = nil
-            try? FileManager.default.removeItem(at: segment.url)
-            return .failure(error)
+        segment.stopped = true
+        if !keeping { segment.markCancelled() }
+        lock.unlock()
+        return writerQueue.sync {
+            segment.finish(keeping: keeping)
         }
     }
 }
@@ -272,10 +359,18 @@ final class VoiceRecorder: NSObject {
     var didFinish: ((Result<URL, Error>) -> Void)?
     var didCancelFromKeyboard: (() -> Void)?
 
+    private static let keyboardPublishInterval: TimeInterval = 0.22
+
     private var keyboardSession: VoiceHandoff.Recording?
     private var stopToken: Int32?
     private var cancelToken: Int32?
     private var heartbeat: Timer?
+    private var lastKeyboardPublishUptime: TimeInterval = 0
+
+    private func publishKeyboardSession(_ session: VoiceHandoff.Recording) throws {
+        try VoiceHandoff.publishRecording(session)
+        lastKeyboardPublishUptime = ProcessInfo.processInfo.systemUptime
+    }
 
     func connectKeyboard(id: UUID = UUID()) throws {
         if let existing = keyboardSession {
@@ -300,13 +395,13 @@ final class VoiceRecorder: NSObject {
         stopToken = token
         cancelToken = cToken
         keyboardSession = session
-        do { try VoiceHandoff.publishRecording(session) }
+        do { try publishKeyboardSession(session) }
         catch { disconnectKeyboard(); throw error }
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, var current = self.keyboardSession else { return }
                 current.updated = Date()
-                try? VoiceHandoff.publishRecording(current)
+                try? self.publishKeyboardSession(current)
             }
         }
     }
@@ -315,7 +410,7 @@ final class VoiceRecorder: NSObject {
 
     func markTranscribing() {
         keyboardSession?.transcribing = true
-        if let session = keyboardSession { try? VoiceHandoff.publishRecording(session) }
+        if let session = keyboardSession { try? publishKeyboardSession(session) }
     }
 
     func disconnectKeyboard() {
@@ -325,6 +420,7 @@ final class VoiceRecorder: NSObject {
         cancelToken = nil
         heartbeat?.invalidate()
         heartbeat = nil
+        lastKeyboardPublishUptime = 0
         if let session = keyboardSession { VoiceHandoff.endRecording(session.id) }
         keyboardSession = nil
     }
@@ -346,7 +442,10 @@ final class VoiceRecorder: NSObject {
         if var session = keyboardSession {
             session.updatePreview(text: previewDraft, levels: previewLevels)
             keyboardSession = session
-            try? VoiceHandoff.publishRecording(session)
+            let now = ProcessInfo.processInfo.systemUptime
+            if now - lastKeyboardPublishUptime >= Self.keyboardPublishInterval {
+                try? publishKeyboardSession(session)
+            }
         }
     }
 
@@ -389,11 +488,9 @@ final class VoiceRecorder: NSObject {
     var standbyDidEnd: (() -> Void)?
     private var engine: AVAudioEngine?
     private var capture: StandbyCapture?
-    private var keepAlivePlayer: AVAudioPlayer?
     private var pipKeepAlive: PictureInPictureKeepAlive?
     private var standbyToken: UUID?
-    private var activeStrategy: StandbyAudioStrategy = .engineInputMute
-    private var standbyRecorderSegmentStart: UInt64 = 44
+    private var activeStrategy: StandbyAudioStrategy = .engineAlwaysOn
     private var deadlineTimer: Timer?
     private var segmentTimer: Timer?
     private var configurationObserver: NSObjectProtocol?
@@ -410,44 +507,6 @@ final class VoiceRecorder: NSObject {
         AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsFloatKey: false
     ]
 
-    /// 1-second 16kHz 16-bit mono silent WAV used solely to keep the background audio session alive
-    /// without holding the hardware microphone input open while idle.
-    private static let silentKeepAliveWAV: Data = {
-        let sampleRate: UInt32 = 16_000
-        let channels: UInt16 = 1
-        let bitsPerSample: UInt16 = 16
-        let dataSize = sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8)
-        let chunkSize = 36 + dataSize
-        var data = Data(capacity: Int(44 + dataSize))
-        func appendLE<T: FixedWidthInteger>(_ value: T) {
-            var le = value.littleEndian
-            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
-        }
-        data.append(contentsOf: "RIFF".utf8)
-        appendLE(chunkSize)
-        data.append(contentsOf: "WAVE".utf8)
-        data.append(contentsOf: "fmt ".utf8)
-        appendLE(UInt32(16))
-        appendLE(UInt16(1))
-        appendLE(channels)
-        appendLE(sampleRate)
-        appendLE(sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8))
-        appendLE(channels * (bitsPerSample / 8))
-        appendLE(bitsPerSample)
-        data.append(contentsOf: "data".utf8)
-        appendLE(dataSize)
-        // 1 LSB (-90 dBFS) alternating noise: completely inaudible, prevents iOS mediaserverd from optimizing away all-zero silence.
-        var samples = Data(count: Int(dataSize))
-        samples.withUnsafeMutableBytes { raw in
-            let ptr = raw.bindMemory(to: Int16.self)
-            for i in 0..<ptr.count {
-                ptr[i] = (i & 1) == 0 ? 1 : -1
-            }
-        }
-        data.append(samples)
-        return data
-    }()
-
     private func activateAudio(forStandby: Bool = false) throws {
         let session = AVAudioSession.sharedInstance()
         do {
@@ -462,43 +521,6 @@ final class VoiceRecorder: NSObject {
         } catch { throw VoiceRecorderError.recordingUnavailable }
     }
 
-    private func ensureKeepAlivePlayer() throws {
-        do {
-            let player: AVAudioPlayer
-            if let existing = keepAlivePlayer {
-                player = existing
-            } else {
-                player = try AVAudioPlayer(data: Self.silentKeepAliveWAV)
-                player.numberOfLoops = -1
-                player.volume = 0.01
-                player.prepareToPlay()
-                keepAlivePlayer = player
-            }
-            if !player.isPlaying {
-                guard player.play() else {
-                    VoiceDebugLog.error("Recorder", "keepAlivePlayer.play() returned false")
-                    throw VoiceRecorderError.recordingUnavailable
-                }
-            }
-            VoiceDebugLog.debug("Recorder", "keepAlivePlayer playing=\(player.isPlaying) vol=\(player.volume)")
-        } catch {
-            VoiceDebugLog.error("Recorder", "ensureKeepAlivePlayer error: \(error)")
-            throw VoiceRecorderError.recordingUnavailable
-        }
-    }
-
-    private func pauseStandbyCaptureEngine() {
-        if let engine, engine.isRunning {
-            engine.pause()
-        }
-        let playing = keepAlivePlayer?.isPlaying ?? false
-        if playing {
-            VoiceDebugLog.info("Recorder", "pauseStandbyCaptureEngine done; keepAlive playing=true")
-        } else {
-            VoiceDebugLog.warning("Recorder", "pauseStandbyCaptureEngine done; keepAlive playing=false")
-        }
-    }
-
     private func stopStandbyCaptureEngine() {
         if let observer = configurationObserver { NotificationCenter.default.removeObserver(observer) }
         configurationObserver = nil
@@ -508,12 +530,7 @@ final class VoiceRecorder: NSObject {
         }
         self.engine = nil
         self.capture = nil
-        let playing = keepAlivePlayer?.isPlaying ?? false
-        if playing {
-            VoiceDebugLog.info("Recorder", "stopStandbyCaptureEngine done; keepAlive playing=true")
-        } else {
-            VoiceDebugLog.warning("Recorder", "stopStandbyCaptureEngine done; keepAlive playing=false")
-        }
+        VoiceDebugLog.info("Recorder", "stopStandbyCaptureEngine done")
     }
 
     private func startStandbyEngine(remaining: TimeInterval) throws -> StandbyCapture {
@@ -578,9 +595,6 @@ final class VoiceRecorder: NSObject {
         activeStrategy = strategy
         do {
             try activateAudio(forStandby: true)
-            if strategy != .engineAlwaysOn && strategy != .pictureInPicture {
-                try ensureKeepAlivePlayer()
-            }
             switch strategy {
             case .pictureInPicture:
                 let pip = PictureInPictureKeepAlive()
@@ -593,42 +607,17 @@ final class VoiceRecorder: NSObject {
                 pip.start()
                 pipKeepAlive = pip
                 VoiceDebugLog.info("Recorder", "enableStandby ready (pictureInPicture)")
-            case .engineInputMute, .engineAlwaysOn:
+            case .engineAlwaysOn:
                 if #available(iOS 17.0, *) {
                     try? AVAudioApplication.shared.setInputMuted(false)
                 }
                 _ = try startStandbyEngine(remaining: duration)
-                if strategy == .engineInputMute, #available(iOS 17.0, *) {
-                    try? AVAudioApplication.shared.setInputMuted(true)
-                }
                 VoiceDebugLog.info("Recorder", "enableStandby ready (\(strategy.rawValue))")
-            case .recorderPause:
-                let backingURL = Self.newFile
-                let audioRecorder = try AVAudioRecorder(url: backingURL, settings: Self.wavSettings)
-                audioRecorder.delegate = self
-                audioRecorder.isMeteringEnabled = true
-                let prepared = audioRecorder.prepareToRecord()
-                let started = audioRecorder.record()
-                guard started else {
-                    try? FileManager.default.removeItem(at: backingURL)
-                    throw VoiceRecorderError.recordingUnavailable
-                }
-                recorder = audioRecorder
-                standbyRecorderSegmentStart = 44
-                VoiceDebugLog.info("Recorder", "enableStandby ready (recorderPause prepared=\(prepared) started=\(started))")
             }
         } catch {
             stopStandbyCaptureEngine()
             pipKeepAlive?.stop()
             pipKeepAlive = nil
-            if let current = recorder {
-                recorder = nil
-                current.delegate = nil
-                current.stop()
-                try? FileManager.default.removeItem(at: current.url)
-            }
-            keepAlivePlayer?.stop()
-            keepAlivePlayer = nil
             deactivateAudio()
             throw error
         }
@@ -674,7 +663,7 @@ final class VoiceRecorder: NSObject {
     }
 
     private func endStandby(keeping: Bool) {
-        guard standbyToken != nil || capture != nil || engine != nil || keepAlivePlayer != nil || pipKeepAlive != nil || recorder != nil else { return }
+        guard standbyToken != nil || capture != nil || engine != nil || pipKeepAlive != nil else { return }
         standbyToken = nil
         standbyDeadline = nil
         deadlineTimer?.invalidate()
@@ -683,29 +672,14 @@ final class VoiceRecorder: NSObject {
         segmentTimer = nil
         stopPreview()
         let result = capture?.end(keeping: keeping)
-        var recorderResult: Result<URL, Error>?
-        if let current = recorder {
-            recorder = nil
-            current.delegate = nil
-            current.stop()
-            if keeping {
-                recorderResult = .success(current.url)
-            } else {
-                try? FileManager.default.removeItem(at: current.url)
-                recorderResult = .failure(VoiceRecorderError.standbyEnded)
-            }
-        }
         if #available(iOS 17.0, *) {
             try? AVAudioApplication.shared.setInputMuted(false)
         }
         stopStandbyCaptureEngine()
         pipKeepAlive?.stop()
         pipKeepAlive = nil
-        keepAlivePlayer?.stop()
-        keepAlivePlayer = nil
         deactivateAudio()
         if let result { didFinish?(result) }
-        else if let recorderResult { didFinish?(recorderResult) }
         standbyDidEnd?()
     }
 
@@ -713,95 +687,36 @@ final class VoiceRecorder: NSObject {
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
-    private static func wrapPCMAsWAV(_ pcm: Data, to url: URL) throws {
-        let sampleRate: UInt32 = 16_000
-        let channels: UInt16 = 1
-        let bitsPerSample: UInt16 = 16
-        let dataSize = UInt32(pcm.count)
-        let chunkSize = 36 + dataSize
-        var out = Data(capacity: 44 + pcm.count)
-        func appendLE<T: FixedWidthInteger>(_ value: T) {
-            var le = value.littleEndian
-            withUnsafeBytes(of: &le) { out.append(contentsOf: $0) }
-        }
-        out.append(contentsOf: "RIFF".utf8)
-        appendLE(chunkSize)
-        out.append(contentsOf: "WAVE".utf8)
-        out.append(contentsOf: "fmt ".utf8)
-        appendLE(UInt32(16))
-        appendLE(UInt16(1))
-        appendLE(channels)
-        appendLE(sampleRate)
-        appendLE(sampleRate * UInt32(channels) * UInt32(bitsPerSample / 8))
-        appendLE(channels * (bitsPerSample / 8))
-        appendLE(bitsPerSample)
-        out.append(contentsOf: "data".utf8)
-        appendLE(dataSize)
-        out.append(pcm)
-        try out.write(to: url, options: .atomic)
-    }
-
     private func startStandbyCapture(url: URL) throws {
         guard let deadline = standbyDeadline, deadline > Date() else {
             endStandby(keeping: true)
             throw VoiceRecorderError.recordingUnavailable
         }
+        let activeCapture: StandbyCapture
         switch activeStrategy {
         case .pictureInPicture:
             let remaining = max(1, deadline.timeIntervalSinceNow)
-            let activeCapture = try startStandbyEngine(remaining: remaining)
-            let id = try activeCapture.begin(url: url, settings: Self.wavSettings, maximum: Self.maximumDuration)
-            startPreview()
-            segmentTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self, weak activeCapture] _ in
-                Task { @MainActor in
-                    guard let self, let activeCapture, self.capture === activeCapture, activeCapture.matches(id) else { return }
-                    self.stop()
-                }
-            }
-        case .engineInputMute, .engineAlwaysOn:
+            activeCapture = try startStandbyEngine(remaining: remaining)
+        case .engineAlwaysOn:
             guard let capture, engine?.isRunning == true else {
                 VoiceDebugLog.error("Recorder", "startStandbyCapture: engine not running")
                 throw VoiceRecorderError.recordingUnavailable
             }
-            if activeStrategy == .engineInputMute, #available(iOS 17.0, *) {
-                do {
-                    try AVAudioApplication.shared.setInputMuted(false)
-                    VoiceDebugLog.info("Recorder", "setInputMuted(false) succeeded")
-                } catch {
-                    let ns = error as NSError
-                    VoiceDebugLog.error("Recorder", "setInputMuted(false) failed: \(ns.domain) code=\(ns.code)")
-                }
-            }
-            let id = try capture.begin(url: url, settings: Self.wavSettings, maximum: Self.maximumDuration)
-            startPreview()
-            segmentTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self, weak capture] _ in
-                Task { @MainActor in
-                    guard let self, let capture, self.capture === capture, capture.matches(id) else { return }
-                    self.stop()
-                }
-            }
-        case .recorderPause:
-            guard let current = recorder else {
-                VoiceDebugLog.error("Recorder", "startStandbyCapture(recorderPause): recorder is nil")
-                throw VoiceRecorderError.recordingUnavailable
-            }
-            let size = (try? FileManager.default.attributesOfItem(atPath: current.url.path)[.size] as? UInt64) ?? 44
-            standbyRecorderSegmentStart = max(44, size)
-            let resumed = current.isRecording || current.record()
-            if resumed {
-                VoiceDebugLog.info("Recorder", "recorderPause resumed=true offset=\(standbyRecorderSegmentStart)")
-                startPreview()
-            } else {
-                VoiceDebugLog.error("Recorder", "recorderPause record() returned false")
-                throw VoiceRecorderError.recordingUnavailable
+            activeCapture = capture
+        }
+        let id = try activeCapture.begin(url: url, settings: Self.wavSettings, maximum: Self.maximumDuration)
+        startPreview()
+        segmentTimer = Timer.scheduledTimer(withTimeInterval: Self.maximumDuration, repeats: false) { [weak self, weak activeCapture] _ in
+            Task { @MainActor in
+                guard let self, let activeCapture, self.capture === activeCapture, activeCapture.matches(id) else { return }
+                self.stop()
             }
         }
     }
 
     func start() async throws {
         try Task.checkCancellation()
-        let allowStandbyRecorder = standbyToken != nil && activeStrategy == .recorderPause
-        guard (recorder == nil || allowStandbyRecorder), pendingStart == nil, pendingStandby == nil else {
+        guard recorder == nil, pendingStart == nil, pendingStandby == nil else {
             throw VoiceRecorderError.recordingUnavailable
         }
         let url = Self.newFile
@@ -842,44 +757,10 @@ final class VoiceRecorder: NSObject {
         stopPreview()
         segmentTimer?.invalidate()
         segmentTimer = nil
-        if standbyToken != nil, activeStrategy == .recorderPause, let current = recorder {
-            current.pause()
-            let handle = try? FileHandle(forReadingFrom: current.url)
-            defer { try? handle?.close() }
-            let size = (try? FileManager.default.attributesOfItem(atPath: current.url.path)[.size] as? UInt64) ?? 44
-            let start = min(standbyRecorderSegmentStart, size)
-            var pcm = Data()
-            if size > start, let handle {
-                try? handle.seek(toOffset: start)
-                pcm = (try? handle.read(upToCount: Int(size - start))) ?? Data()
-            }
-            standbyRecorderSegmentStart = max(44, size)
-            VoiceDebugLog.info("Recorder", "recorderPause paused; pcmBytes=\(pcm.count) keepAlive=\(keepAlivePlayer?.isPlaying ?? false)")
-            guard !pcm.isEmpty else {
-                didFinish?(.failure(VoiceRecorderError.noRecording))
-                return
-            }
-            let outURL = Self.newFile
-            do {
-                try Self.wrapPCMAsWAV(pcm, to: outURL)
-                didFinish?(.success(outURL))
-            } catch {
-                didFinish?(.failure(VoiceRecorderError.recordingUnavailable))
-            }
-            return
-        }
         if let capture {
             let result = capture.end(keeping: true)
             if activeStrategy == .pictureInPicture {
                 stopStandbyCaptureEngine()
-            } else if activeStrategy == .engineInputMute, #available(iOS 17.0, *) {
-                do {
-                    try AVAudioApplication.shared.setInputMuted(true)
-                    VoiceDebugLog.info("Recorder", "setInputMuted(true) succeeded; engineRunning=\(engine?.isRunning ?? false)")
-                } catch {
-                    let ns = error as NSError
-                    VoiceDebugLog.error("Recorder", "setInputMuted(true) failed: \(ns.domain) code=\(ns.code)")
-                }
             }
             if let result { didFinish?(result) }
             return
@@ -893,20 +774,10 @@ final class VoiceRecorder: NSObject {
         pendingStart = nil
         segmentTimer?.invalidate()
         segmentTimer = nil
-        if standbyToken != nil, activeStrategy == .recorderPause, let current = recorder {
-            current.pause()
-            let size = (try? FileManager.default.attributesOfItem(atPath: current.url.path)[.size] as? UInt64) ?? 44
-            standbyRecorderSegmentStart = max(44, size)
-            VoiceDebugLog.info("Recorder", "recorderPause cancelled; keepAlive=\(keepAlivePlayer?.isPlaying ?? false)")
-            return
-        }
         if let capture {
             _ = capture.end(keeping: false)
             if activeStrategy == .pictureInPicture {
                 stopStandbyCaptureEngine()
-            } else if activeStrategy == .engineInputMute, #available(iOS 17.0, *) {
-                try? AVAudioApplication.shared.setInputMuted(true)
-                VoiceDebugLog.info("Recorder", "setInputMuted(true) on cancel")
             }
             return
         }
