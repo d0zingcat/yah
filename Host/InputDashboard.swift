@@ -46,6 +46,109 @@ private func characterUnit(_ count: Int) -> String {
     L10n.text("字", count == 1 ? "character" : "characters")
 }
 
+@MainActor
+private enum InputDashboardFormatters {
+    private static var cachedCalendar: Calendar?
+    private static var cachedCalendarTimeZoneID: String?
+    private static var cachedMonthSymbols: [String] = []
+    private static var cachedMonthSymbolsKey: String?
+    private static var dateFormatters: [String: DateFormatter] = [:]
+    private static var intervalFormatters: [String: DateIntervalFormatter] = [:]
+    private static var numberFormatters: [String: NumberFormatter] = [:]
+
+    static func gregorianCalendar() -> Calendar {
+        let tz = TimeZone.current
+        if let cached = cachedCalendar, cachedCalendarTimeZoneID == tz.identifier {
+            return cached
+        }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = tz
+        calendar.firstWeekday = 2
+        calendar.minimumDaysInFirstWeek = 4
+        cachedCalendar = calendar
+        cachedCalendarTimeZoneID = tz.identifier
+        return calendar
+    }
+
+    static func shortMonthSymbols(locale: Locale) -> [String] {
+        let key = "\(locale.identifier)|\(TimeZone.current.identifier)"
+        if cachedMonthSymbolsKey == key {
+            return cachedMonthSymbols
+        }
+        var calendar = gregorianCalendar()
+        calendar.locale = locale
+        let symbols = calendar.shortMonthSymbols
+        cachedMonthSymbols = symbols
+        cachedMonthSymbolsKey = key
+        return symbols
+    }
+
+    static func dateFormatter(template: String, locale: Locale) -> DateFormatter {
+        let tz = TimeZone.current
+        let key = "\(template)|\(locale.identifier)|\(tz.identifier)"
+        if let existing = dateFormatters[key] {
+            return existing
+        }
+        let formatter = DateFormatter()
+        formatter.calendar = gregorianCalendar()
+        formatter.timeZone = tz
+        formatter.locale = locale
+        formatter.setLocalizedDateFormatFromTemplate(template)
+        dateFormatters[key] = formatter
+        return formatter
+    }
+
+    static func dateIntervalFormatter(template: String, locale: Locale) -> DateIntervalFormatter {
+        let tz = TimeZone.current
+        let key = "\(template)|\(locale.identifier)|\(tz.identifier)"
+        if let existing = intervalFormatters[key] {
+            return existing
+        }
+        let formatter = DateIntervalFormatter()
+        formatter.calendar = gregorianCalendar()
+        formatter.timeZone = tz
+        formatter.locale = locale
+        formatter.dateTemplate = template
+        intervalFormatters[key] = formatter
+        return formatter
+    }
+
+    static func formatNumber(_ value: Int, locale: Locale) -> String {
+        let key = locale.identifier
+        let formatter: NumberFormatter
+        if let existing = numberFormatters[key] {
+            formatter = existing
+        } else {
+            let created = NumberFormatter()
+            created.numberStyle = .decimal
+            created.locale = locale
+            numberFormatters[key] = created
+            formatter = created
+        }
+        return formatter.string(from: NSNumber(value: value)) ?? "\(value)"
+    }
+}
+
+private struct HairlineSeparator: View {
+    var leadingPadding: CGFloat = 0
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        Rectangle()
+            .fill(InputDashboardPalette.separator)
+            .frame(height: 1 / max(displayScale, 1))
+            .padding(.leading, leadingPadding)
+    }
+}
+
+private extension View {
+    func dashboardCard(padding: CGFloat? = nil, cornerRadius: CGFloat = 24) -> some View {
+        self
+            .padding(padding ?? 0)
+            .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: cornerRadius))
+    }
+}
+
 private struct InputDashboardBucket: Identifiable {
     let start: Int
     let end: Int
@@ -215,8 +318,7 @@ struct InputDashboardView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(18)
-        .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
+        .dashboardCard(padding: 18)
     }
 
     private var statisticsCard: some View {
@@ -295,9 +397,7 @@ struct InputDashboardView: View {
             barChart
                 .padding(.top, 8)
 
-            Rectangle()
-                .fill(InputDashboardPalette.separator)
-                .frame(height: 1 / UIScreen.main.scale)
+            HairlineSeparator()
                 .padding(.top, 16)
 
             HStack(spacing: 8) {
@@ -323,8 +423,7 @@ struct InputDashboardView: View {
                 .padding(.top, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(18)
-        .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
+        .dashboardCard(padding: 18)
     }
 
     private var barChart: some View {
@@ -471,11 +570,8 @@ struct InputDashboardView: View {
     }
 
     private static func buckets(range: InputDashboardRange, anchorDay: Int, locale: Locale) -> [InputDashboardBucket] {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        calendar.firstWeekday = 2
-        calendar.minimumDaysInFirstWeek = 4
-        guard let date = InputStatisticsStore.date(forDayKey: anchorDay) else { return [] }
+        let calendar = InputDashboardFormatters.gregorianCalendar()
+        guard let date = InputStatisticsStore.date(forDayKey: anchorDay, calendar: calendar) else { return [] }
 
         let starts: [Date]
         switch range {
@@ -489,12 +585,9 @@ struct InputDashboardView: View {
             starts = (-6...0).compactMap { calendar.date(byAdding: .month, value: $0, to: current) }
         }
 
-        let monthFormatter = range == .month ? DateFormatter() : nil
-        monthFormatter?.calendar = calendar
-        monthFormatter?.locale = locale
-        monthFormatter?.setLocalizedDateFormatFromTemplate("MMM")
+        let monthFormatter = range == .month ? InputDashboardFormatters.dateFormatter(template: "MMM", locale: locale) : nil
         return starts.map { start in
-            let startKey = InputStatisticsStore.dayKey(for: start)
+            let startKey = InputStatisticsStore.dayKey(for: start, calendar: calendar)
             let endDate: Date
             switch range {
             case .day: endDate = start
@@ -507,31 +600,21 @@ struct InputDashboardView: View {
             let label = range == .day ? "\(parts.day ?? 0)" : range == .week
                 ? "\(parts.month ?? 0).\(parts.day ?? 0)"
                 : monthFormatter?.string(from: start) ?? ""
-            return InputDashboardBucket(start: startKey, end: InputStatisticsStore.dayKey(for: endDate), label: label)
+            return InputDashboardBucket(start: startKey, end: InputStatisticsStore.dayKey(for: endDate, calendar: calendar), label: label)
         }
     }
 
     private static func description(for bucket: InputDashboardBucket, range: InputDashboardRange, locale: Locale) -> String {
-        guard let start = InputStatisticsStore.date(forDayKey: bucket.start),
-              let end = InputStatisticsStore.date(forDayKey: bucket.end) else { return "—" }
-        let formatter = DateFormatter()
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = .current
-        formatter.locale = locale
+        let calendar = InputDashboardFormatters.gregorianCalendar()
+        guard let start = InputStatisticsStore.date(forDayKey: bucket.start, calendar: calendar),
+              let end = InputStatisticsStore.date(forDayKey: bucket.end, calendar: calendar) else { return "—" }
         switch range {
         case .day:
-            formatter.setLocalizedDateFormatFromTemplate("yMMMd")
-            return formatter.string(from: start)
+            return InputDashboardFormatters.dateFormatter(template: "yMMMd", locale: locale).string(from: start)
         case .week:
-            let interval = DateIntervalFormatter()
-            interval.calendar = formatter.calendar
-            interval.timeZone = formatter.timeZone
-            interval.locale = formatter.locale
-            interval.dateTemplate = "yMMMd"
-            return interval.string(from: start, to: end)
+            return InputDashboardFormatters.dateIntervalFormatter(template: "yMMMd", locale: locale).string(from: start, to: end)
         case .month:
-            formatter.setLocalizedDateFormatFromTemplate("yMMM")
-            return formatter.string(from: start)
+            return InputDashboardFormatters.dateFormatter(template: "yMMM", locale: locale).string(from: start)
         }
     }
 }
@@ -545,13 +628,14 @@ private struct InputHeatmapCard: View {
     @State private var layout: HeatmapLayout = .make(
         width: min(UIScreen.main.bounds.width, 620) - 40 - 36
     )
+    @State private var cache = HeatmapCache()
 
     private static let targetCell: CGFloat = 16
     private static let spacing: CGFloat = 4
     private static let weekdayWidth: CGFloat = 16
     private static let monthRowHeight: CGFloat = 15
 
-    private struct HeatmapLayout {
+    private struct HeatmapLayout: Equatable {
         let weeks: Int
         let cell: CGFloat
 
@@ -564,16 +648,43 @@ private struct InputHeatmapCard: View {
         }
     }
 
-    private var gridHeight: CGFloat {
-        Self.monthRowHeight + 6 + 7 * layout.cell + 6 * Self.spacing
+    @MainActor
+    private final class HeatmapCache {
+        private var key: (days: [Int: InputStatisticsDay], today: Int, weeks: Int, timeZoneID: String)?
+        private var cachedHeatmap: InputStatisticsHeatmap?
+        private var dateTextCache: [Int: String] = [:]
+        private var dateTextLocaleKey: String?
+
+        func heatmap(for snapshot: InputStatisticsSnapshot, today: Int, weeks: Int, calendar: Calendar) -> InputStatisticsHeatmap {
+            let tzID = calendar.timeZone.identifier
+            if let key, let cachedHeatmap,
+               key.today == today, key.weeks == weeks, key.timeZoneID == tzID, key.days == snapshot.days {
+                return cachedHeatmap
+            }
+            let computed = InputStatisticsHeatmap(days: snapshot.days, endingOn: today, weeks: weeks, calendar: calendar)
+            key = (snapshot.days, today, weeks, tzID)
+            cachedHeatmap = computed
+            return computed
+        }
+
+        func cellDateText(for dayKey: Int, calendar: Calendar, locale: Locale) -> String {
+            let cacheKey = "\(locale.identifier)|\(calendar.timeZone.identifier)"
+            if dateTextLocaleKey != cacheKey {
+                dateTextCache.removeAll(keepingCapacity: true)
+                dateTextLocaleKey = cacheKey
+            }
+            if let existing = dateTextCache[dayKey] {
+                return existing
+            }
+            let date = InputStatisticsStore.date(forDayKey: dayKey, calendar: calendar)
+            let formatted = date.map { InputDashboardFormatters.dateFormatter(template: "MMMMd", locale: locale).string(from: $0) } ?? "—"
+            dateTextCache[dayKey] = formatted
+            return formatted
+        }
     }
 
-    private static var heatmapCalendar: Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        calendar.firstWeekday = 2
-        calendar.minimumDaysInFirstWeek = 4
-        return calendar
+    private var gridHeight: CGFloat {
+        Self.monthRowHeight + 6 + 7 * layout.cell + 6 * Self.spacing
     }
 
     private static func color(for intensity: Int) -> Color {
@@ -588,21 +699,13 @@ private struct InputHeatmapCard: View {
 
     private var today: Int { InputStatisticsStore.dayKey() }
 
-    private var heatmap: InputStatisticsHeatmap {
-        InputStatisticsHeatmap(
-            days: snapshot.days,
-            endingOn: today,
-            weeks: layout.weeks,
-            calendar: Self.heatmapCalendar
-        )
-    }
-
     var body: some View {
-        let heatmap = self.heatmap
-        let weeks = layout.weeks.formatted(.number.locale(locale))
-        let days = heatmap.activeDays.formatted(.number.locale(locale))
-        let longest = heatmap.longestStreak.formatted(.number.locale(locale))
-        let current = heatmap.currentStreak.formatted(.number.locale(locale))
+        let calendar = InputDashboardFormatters.gregorianCalendar()
+        let heatmap = cache.heatmap(for: snapshot, today: today, weeks: layout.weeks, calendar: calendar)
+        let weeks = InputDashboardFormatters.formatNumber(layout.weeks, locale: locale)
+        let days = InputDashboardFormatters.formatNumber(heatmap.activeDays, locale: locale)
+        let longest = InputDashboardFormatters.formatNumber(heatmap.longestStreak, locale: locale)
+        let current = InputDashboardFormatters.formatNumber(heatmap.currentStreak, locale: locale)
         let weeksLabel = L10n.text("近 \(weeks) 周", "Last \(weeks) weeks")
         let daysLabel = L10n.text("\(days) 天有输入", heatmap.activeDays == 1 ? "\(days) active day" : "\(days) active days")
         return VStack(alignment: .leading, spacing: 10) {
@@ -619,19 +722,19 @@ private struct InputHeatmapCard: View {
             GeometryReader { geometry in
                 VStack(alignment: .leading, spacing: 6) {
                     monthLabelsRow(heatmap: heatmap)
-                    heatmapGrid(heatmap: heatmap)
+                    heatmapGrid(heatmap: heatmap, calendar: calendar)
                 }
                 .onAppear {
-                    layout = HeatmapLayout.make(width: geometry.size.width)
+                    updateLayout(for: geometry.size.width)
                 }
                 .onChange(of: geometry.size.width) { width in
-                    layout = HeatmapLayout.make(width: width)
+                    updateLayout(for: width)
                 }
             }
             .frame(height: gridHeight)
 
             if let selectedDay {
-                selectedDayLine(dayKey: selectedDay)
+                selectedDayLine(dayKey: selectedDay, calendar: calendar)
             }
 
             HStack {
@@ -643,17 +746,19 @@ private struct InputHeatmapCard: View {
                 legendRow
             }
         }
-        .padding(18)
-        .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
+        .dashboardCard(padding: 18)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L10n.text("写作频率，\(weeksLabel)，\(daysLabel)", "Writing activity, \(weeksLabel), \(daysLabel)"))
         .accessibilityIdentifier("writing-heatmap")
     }
 
+    private func updateLayout(for width: CGFloat) {
+        let next = HeatmapLayout.make(width: width)
+        if next != layout { layout = next }
+    }
+
     private func monthLabelsRow(heatmap: InputStatisticsHeatmap) -> some View {
-        var calendar = Self.heatmapCalendar
-        calendar.locale = locale
-        let monthNames = calendar.shortMonthSymbols
+        let monthNames = InputDashboardFormatters.shortMonthSymbols(locale: locale)
         return ZStack(alignment: .topLeading) {
             Color.clear
             ForEach(heatmap.monthLabels, id: \.column) { label in
@@ -669,7 +774,7 @@ private struct InputHeatmapCard: View {
         .clipped()
     }
 
-    private func heatmapGrid(heatmap: InputStatisticsHeatmap) -> some View {
+    private func heatmapGrid(heatmap: InputStatisticsHeatmap, calendar: Calendar) -> some View {
         HStack(alignment: .top, spacing: Self.spacing) {
             VStack(spacing: Self.spacing) {
                 ForEach(0..<7, id: \.self) { row in
@@ -688,7 +793,7 @@ private struct InputHeatmapCard: View {
             ForEach(0..<heatmap.columns.count, id: \.self) { column in
                 VStack(spacing: Self.spacing) {
                     ForEach(0..<7, id: \.self) { row in
-                        cellView(heatmap.columns[column][row])
+                        cellView(heatmap.columns[column][row], calendar: calendar)
                     }
                 }
             }
@@ -707,12 +812,11 @@ private struct InputHeatmapCard: View {
     }
 
     @ViewBuilder
-    private func cellView(_ cell: InputStatisticsHeatmap.Cell?) -> some View {
+    private func cellView(_ cell: InputStatisticsHeatmap.Cell?, calendar: Calendar) -> some View {
         if let cell {
             let isToday = cell.dayKey == today
             let isSelected = cell.dayKey == selectedDay
-            let date = InputStatisticsStore.date(forDayKey: cell.dayKey)
-            let dateText = date?.formatted(.dateTime.month(.wide).day().locale(locale)) ?? "—"
+            let dateText = cache.cellDateText(for: cell.dayKey, calendar: calendar, locale: locale)
             let count = characterCount(cell.total)
             Button {
                 selectedDay = cell.dayKey
@@ -740,9 +844,9 @@ private struct InputHeatmapCard: View {
         }
     }
 
-    private func selectedDayLine(dayKey: Int) -> some View {
-        let date = InputStatisticsStore.date(forDayKey: dayKey)
-        let dateText = date?.formatted(.dateTime.year().month(.abbreviated).day().locale(locale)) ?? "—"
+    private func selectedDayLine(dayKey: Int, calendar: Calendar) -> some View {
+        let date = InputStatisticsStore.date(forDayKey: dayKey, calendar: calendar)
+        let dateText = date.map { InputDashboardFormatters.dateFormatter(template: "yMMMd", locale: locale).string(from: $0) } ?? "—"
         let total = snapshot.days[dayKey]?.total ?? 0
         let detail = total > 0 ? characterCount(total) : L10n.text("无输入", "No input")
         return Text("\(dateText) · \(detail)")
@@ -752,7 +856,7 @@ private struct InputHeatmapCard: View {
     }
 
     private func characterCount(_ total: Int) -> String {
-        "\(total.formatted(.number.locale(locale))) \(characterUnit(total))"
+        "\(InputDashboardFormatters.formatNumber(total, locale: locale)) \(characterUnit(total))"
     }
 
     private var legendRow: some View {
@@ -816,24 +920,23 @@ struct InputLevelView: View {
                     .font(.system(.subheadline))
                     .foregroundStyle(.secondary)
 
-                    Rectangle().fill(InputDashboardPalette.separator).frame(height: 1 / UIScreen.main.scale)
+                    HairlineSeparator()
 
-                    levelMetric(L10n.text("累计输入", "Total Input"), value: snapshot.total)
-                    Rectangle().fill(InputDashboardPalette.separator).frame(height: 1 / UIScreen.main.scale)
-                    levelMetric(L10n.text("距下一级", "To Next Level"), value: max(0, nextThreshold - snapshot.total))
+                    metricRow(L10n.text("累计输入", "Total Input"), value: snapshot.total)
+                    HairlineSeparator()
+                    metricRow(L10n.text("距下一级", "To Next Level"), value: max(0, nextThreshold - snapshot.total))
                 }
-                .padding(20)
-                .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 26))
+                .dashboardCard(padding: 20, cornerRadius: 26)
 
                 VStack(alignment: .leading, spacing: 10) {
                     sectionTitle(L10n.text("输入构成", "Input Breakdown"))
                     VStack(spacing: 0) {
-                        breakdownRow(L10n.text("累计手打", "Typed"), value: snapshot.typed)
-                        Rectangle().fill(InputDashboardPalette.separator).frame(height: 1 / UIScreen.main.scale)
-                        breakdownRow(L10n.text("累计语音", "Voice"), value: snapshot.voice)
+                        metricRow(L10n.text("累计手打", "Typed"), value: snapshot.typed, minHeight: 54)
+                        HairlineSeparator()
+                        metricRow(L10n.text("累计语音", "Voice"), value: snapshot.voice, minHeight: 54)
                     }
                     .padding(.horizontal, 18)
-                    .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
+                    .dashboardCard()
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -847,15 +950,12 @@ struct InputLevelView: View {
                                 }
                             }
                             if lower + 9 < maxLevel {
-                                Rectangle()
-                                    .fill(InputDashboardPalette.separator)
-                                    .frame(height: 1 / UIScreen.main.scale)
-                                    .padding(.leading, 58)
+                                HairlineSeparator(leadingPadding: 58)
                             }
                         }
                     }
                     .padding(.horizontal, 16)
-                    .background(InputDashboardPalette.card, in: RoundedRectangle(cornerRadius: 24))
+                    .dashboardCard()
                 }
             }
             .padding(.horizontal, 16)
@@ -873,7 +973,7 @@ struct InputLevelView: View {
         }
     }
 
-    private func levelMetric(_ title: String, value: Int) -> some View {
+    private func metricRow(_ title: String, value: Int, minHeight: CGFloat = 34) -> some View {
         HStack {
             Text(title).foregroundStyle(.primary)
             Spacer()
@@ -882,25 +982,13 @@ struct InputLevelView: View {
                 .monospacedDigit()
         }
         .font(.system(.body))
-        .frame(minHeight: 34)
+        .frame(minHeight: minHeight)
     }
 
     private func sectionTitle(_ title: String) -> some View {
         Text(title)
             .font(.system(.headline, design: .default).weight(.semibold))
             .foregroundStyle(.primary)
-    }
-
-    private func breakdownRow(_ title: String, value: Int) -> some View {
-        HStack {
-            Text(title).foregroundStyle(.primary)
-            Spacer()
-            Text("\(value.formatted(.number.locale(locale))) \(characterUnit(value))")
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-        }
-        .font(.system(.body))
-        .frame(minHeight: 54)
     }
 
     private func levelRangeRow(lower: Int, upper: Int) -> some View {
@@ -987,7 +1075,7 @@ struct InputLevelView: View {
         .padding(.leading, 36)
         .frame(minHeight: 52)
         .overlay(alignment: .bottom) {
-            Rectangle().fill(InputDashboardPalette.separator).frame(height: 1 / UIScreen.main.scale).padding(.leading, 62)
+            HairlineSeparator(leadingPadding: 62)
         }
         .accessibilityElement(children: .combine)
     }

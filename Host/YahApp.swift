@@ -1,6 +1,7 @@
 import UserNotifications
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 import Combine
 import AVFAudio
 import AppIntents
@@ -52,9 +53,9 @@ private struct YahRootView: View {
     @AppStorage("yahKeyboardOnboardingCompleted") private var onboardingCompleted = false
     @AppStorage(L10n.preferenceKey, store: L10n.sharedDefaults)
     private var interfaceLanguage = L10n.Language.system
-    @AppStorage("pinyinTypoCorrection", store: UserDefaults(suiteName: "group.local.yah.voice"))
+    @AppStorage("pinyinTypoCorrection", store: L10n.sharedDefaults)
     private var pinyinTypoCorrection = false
-    @AppStorage("flickSymbols", store: UserDefaults(suiteName: "group.local.yah.voice"))
+    @AppStorage("flickSymbols", store: L10n.sharedDefaults)
     private var flickSymbols = true
     @ObservedObject private var voiceLaunch = VoiceLaunch.shared
     @State private var keyboardActivated = false
@@ -204,8 +205,7 @@ private struct YahRootView: View {
     }
 
     private func refreshKeyboardActivation() {
-        keyboardActivated = UserDefaults(suiteName: "group.local.yah.voice")?
-            .bool(forKey: "yahKeyboardWasActivated") ?? false
+        keyboardActivated = L10n.sharedDefaults?.bool(forKey: "yahKeyboardWasActivated") ?? false
     }
 
     private func ensureKeyboardTicket() {
@@ -228,8 +228,7 @@ private struct YahKeyboardOnboarding: View {
     let keyboardActivated: Bool
     let onEnterSettings: () -> Void
     @State private var step = 1
-    @State private var selectedScheme = UserDefaults(suiteName: "group.local.yah.voice")?
-        .string(forKey: "scheme") ?? "rime_ice"
+    @State private var selectedScheme = L10n.sharedDefaults?.string(forKey: "scheme") ?? "rime_ice"
     @FocusState private var inputFocused: Bool
 
     private let schemes: [(id: String, chinese: String, english: String)] = [
@@ -361,7 +360,7 @@ private struct YahKeyboardOnboarding: View {
                 ForEach(schemes, id: \.id) { scheme in
                     Button {
                         selectedScheme = scheme.id
-                        let defaults = UserDefaults(suiteName: "group.local.yah.voice")
+                        let defaults = L10n.sharedDefaults
                         defaults?.set(scheme.id, forKey: "scheme")
                         let revision = (defaults?.integer(forKey: "schemeSelectionRevision") ?? 0) + 1
                         defaults?.set(revision, forKey: "schemeSelectionRevision")
@@ -636,7 +635,7 @@ private struct VoiceSetupView: View {
         guard isSelected else { return }
         if !initialized {
             initialized = true
-            VoiceHistoryStore.shared.prune()
+            Task.detached(priority: .utility) { VoiceHistoryStore.shared.prune() }
             if VoiceHandoff.keyboardTicket() == nil { try? VoiceHandoff.issueKeyboardTicket() }
             if phase == .idle { pendingSpeech = PendingSpeech.restore() }
             loadConfiguration()
@@ -974,6 +973,7 @@ private struct VoiceSetupView: View {
     }
 
     private func handleAudioInterruption() {
+        let wasIdle = phase == .idle
         let interruptedRecording = phase == .requestingPermission || phase == .recording
         let interruptedPreparation = enablingStandby && enableTask?.isCancelled == false
         let message = StatusMessage(
@@ -985,27 +985,20 @@ private struct VoiceSetupView: View {
         dismissStandbyReturn()
 
         if interruptedRecording {
-            startTask?.cancel()
-            startTask = nil
-            recorder.didFinish = nil
-            recorder.didCancelFromKeyboard = nil
             if let id = recorder.keyboardSessionID ?? startingKeyboardRecordingID {
                 VoiceHandoff.publishFailure(message.render(), for: id)
             }
-            startingKeyboardRecordingID = nil
         } else if interruptedPreparation, let id = enablingStandbyLaunchID {
             VoiceHandoff.publishFailure(message.render(), for: id)
         }
 
         // Withdraw the standby and any unclaimed start before releasing the audio session.
-        standby.finish(startFailure: phase == .idle ? message.render() : nil)
+        standby.finish(startFailure: wasIdle ? message.render() : nil)
         VoiceHandoff.clearArmedStart()
         recorder.discardInterruptedCapture()
 
         if interruptedRecording {
-            recorder.disconnectKeyboard()
-            draft = ""
-            phase = .idle
+            resetRecordingSession(clearDraft: true, stopCapture: false)
         }
         if interruptedRecording || interruptedPreparation { show(message, succeeded: false) }
     }
@@ -1154,11 +1147,7 @@ private struct VoiceSetupView: View {
                          : .init("正在录音…", "Recording…"), succeeded: true)
                 } catch {
                     guard !Task.isCancelled else { return }
-                    recorder.didFinish = nil
-                    recorder.didCancelFromKeyboard = nil
-                    recorder.cancel()
-                    recorder.disconnectKeyboard()
-                    phase = .idle
+                    resetRecordingSession(cancelStartTask: false)
                     endStandby()
                     reportFailure(.init(error))
                 }
@@ -1189,35 +1178,42 @@ private struct VoiceSetupView: View {
         }
     }
 
-    private func cancelRecordingFromKeyboard() {
-        guard phase == .requestingPermission || phase == .recording else { return }
-        startTask?.cancel()
-        startTask = nil
-        startingKeyboardRecordingID = nil
+    private func resetRecordingSession(
+        cancelStartTask: Bool = true,
+        clearDraft: Bool = false,
+        stopCapture: Bool = true,
+        beforeDisconnect: (() -> Void)? = nil
+    ) {
+        if cancelStartTask {
+            startTask?.cancel()
+            startTask = nil
+            startingKeyboardRecordingID = nil
+        }
         recorder.didFinish = nil
         recorder.didCancelFromKeyboard = nil
-        if let id = recorder.keyboardSessionID { VoiceHandoff.clearStart(id) }
-        recorder.cancel()
+        beforeDisconnect?()
+        if stopCapture { recorder.cancel() }
         recorder.disconnectKeyboard()
-        draft = ""
+        if clearDraft { draft = "" }
         phase = .idle
+    }
+
+    private func cancelRecordingFromKeyboard() {
+        guard phase == .requestingPermission || phase == .recording else { return }
+        resetRecordingSession(clearDraft: true) {
+            if let id = recorder.keyboardSessionID { VoiceHandoff.clearStart(id) }
+        }
         finishStandbyAfterRecording()
     }
 
     private func cancelRecording() {
         guard phase == .requestingPermission || phase == .recording else { return }
-        startTask?.cancel()
-        startTask = nil
-        startingKeyboardRecordingID = nil
-        recorder.didFinish = nil
-        recorder.didCancelFromKeyboard = nil
-        if let id = recorder.keyboardSessionID {
-            VoiceHandoff.publishFailure(L10n.text("本段录音已取消。", "This recording was canceled."), for: id)
-            VoiceHandoff.clearStart(id)
+        resetRecordingSession {
+            if let id = recorder.keyboardSessionID {
+                VoiceHandoff.publishFailure(L10n.text("本段录音已取消。", "This recording was canceled."), for: id)
+                VoiceHandoff.clearStart(id)
+            }
         }
-        recorder.cancel()
-        recorder.disconnectKeyboard()
-        phase = .idle
         endStandby()
         show(.init("录音已取消。", "Recording canceled."), succeeded: false)
     }
@@ -1652,6 +1648,42 @@ struct YahVoiceShortcuts: AppShortcutsProvider {
     }
 }
 
+@MainActor
+private final class CopyFeedback: ObservableObject {
+    @Published private(set) var activeTag: String?
+    private var resetTask: Task<Void, Never>?
+
+    func isCopied(_ tag: String = "") -> Bool {
+        activeTag == tag
+    }
+
+    func copy(_ text: String, tag: String = "") {
+        UIPasteboard.general.string = text
+        activeTag = tag
+        resetTask?.cancel()
+        resetTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled { activeTag = nil }
+        }
+    }
+
+    func reset() {
+        resetTask?.cancel()
+        resetTask = nil
+        activeTag = nil
+    }
+}
+
+private struct DiagnosticBundleItem: Transferable {
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .plainText) { _ in
+            await Task.detached(priority: .userInitiated) {
+                Data(CrashDiagnostics.exportDiagnosticBundle().utf8)
+            }.value
+        }
+    }
+}
+
 private struct VoiceHistoryView: View {
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
@@ -1660,8 +1692,7 @@ private struct VoiceHistoryView: View {
     @State private var pendingRetention: Int?
     @State private var showingRetentionConfirmation = false
     @State private var showingClearConfirmation = false
-    @State private var copied = false
-    @State private var copyTask: Task<Void, Never>?
+    @StateObject private var copyFeedback = CopyFeedback()
     @State private var searchText = ""
 
     var body: some View {
@@ -1734,13 +1765,13 @@ private struct VoiceHistoryView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                if copied { Text(L10n.text("已复制", "Copied")).font(.caption) }
+                if copyFeedback.isCopied() { Text(L10n.text("已复制", "Copied")).font(.caption) }
                 Button(L10n.text("清空", "Clear"), role: .destructive) { showingClearConfirmation = true }
                     .disabled(entries.isEmpty)
                     .confirmationDialog(L10n.text("清空全部转写记录？", "Clear all transcripts?"), isPresented: $showingClearConfirmation, titleVisibility: .visible) {
                         Button(L10n.text("清空", "Clear"), role: .destructive) {
-                            VoiceHistoryStore.shared.clear()
-                            reload()
+                            entries = []
+                            loadHistory { VoiceHistoryStore.shared.clear() }
                         }
                         Button(L10n.text("取消", "Cancel"), role: .cancel) {}
                     }
@@ -1759,41 +1790,54 @@ private struct VoiceHistoryView: View {
     }
 
     private func changeRetention(_ days: Int) {
-        let now = Date()
-        let currentEntries = VoiceHistoryStore.shared.entries(now: now)
-        let cutoff = now.addingTimeInterval(-Double(days) * 86400)
-        if days < retentionDays && currentEntries.contains(where: { days == 0 || $0.created < cutoff }) {
-            pendingRetention = days
-            showingRetentionConfirmation = true
-        } else {
-            applyRetention(days)
+        let currentRetention = retentionDays
+        Task {
+            let now = Date()
+            let currentEntries = await Task.detached(priority: .userInitiated) {
+                VoiceHistoryStore.shared.entries(now: now)
+            }.value
+            let cutoff = now.addingTimeInterval(-Double(days) * 86400)
+            if days < currentRetention && currentEntries.contains(where: { days == 0 || $0.created < cutoff }) {
+                pendingRetention = days
+                showingRetentionConfirmation = true
+            } else {
+                applyRetention(days)
+            }
+        }
+    }
+
+    private func loadHistory(
+        after work: (@Sendable () -> Void)? = nil,
+        then onLoaded: (@MainActor ([VoiceHistoryEntry]) -> Void)? = nil
+    ) {
+        Task {
+            let (days, loadedEntries) = await Task.detached(priority: .userInitiated) {
+                work?()
+                return (VoiceHistoryStore.shared.retentionDays, VoiceHistoryStore.shared.entries())
+            }.value
+            retentionDays = days
+            entries = loadedEntries
+            onLoaded?(loadedEntries)
         }
     }
 
     private func applyRetention(_ days: Int) {
-        VoiceHistoryStore.shared.retentionDays = days
-        reload()
+        loadHistory { VoiceHistoryStore.shared.retentionDays = days }
     }
 
     private func reload() {
-        retentionDays = VoiceHistoryStore.shared.retentionDays
-        entries = VoiceHistoryStore.shared.entries()
+        loadHistory()
     }
 
     private func delete(_ entry: VoiceHistoryEntry) {
-        VoiceHistoryStore.shared.delete(id: entry.id)
-        reload()
+        entries.removeAll { $0.id == entry.id }
+        loadHistory { VoiceHistoryStore.shared.delete(id: entry.id) }
     }
 
     private func copy(_ entry: VoiceHistoryEntry) {
-        reload()
-        guard let fresh = entries.first(where: { $0.id == entry.id }) else { return }
-        UIPasteboard.general.string = fresh.text
-        copied = true
-        copyTask?.cancel()
-        copyTask = Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if !Task.isCancelled { copied = false }
+        loadHistory { loadedEntries in
+            guard let fresh = loadedEntries.first(where: { $0.id == entry.id }) else { return }
+            copyFeedback.copy(fresh.text)
         }
     }
 }
@@ -1804,8 +1848,8 @@ private struct VoiceHistoryEntryDetailView: View {
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
     @State private var entry: VoiceHistoryEntry?
-    @State private var copied = false
-    @State private var copyTask: Task<Void, Never>?
+    @State private var hasLoaded = false
+    @StateObject private var copyFeedback = CopyFeedback()
 
     var body: some View {
         Group {
@@ -1825,11 +1869,15 @@ private struct VoiceHistoryEntryDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .background(Color(uiColor: .systemGroupedBackground))
-            } else {
+            } else if hasLoaded {
                 Text(L10n.text("这条转写已不可用", "This transcript is no longer available"))
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .padding(16)
+                    .background(Color(uiColor: .systemGroupedBackground))
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .background(Color(uiColor: .systemGroupedBackground))
             }
         }
@@ -1838,35 +1886,34 @@ private struct VoiceHistoryEntryDetailView: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 if entry != nil {
-                    if copied { Text(L10n.text("已复制", "Copied")).font(.caption) }
+                    if copyFeedback.isCopied() { Text(L10n.text("已复制", "Copied")).font(.caption) }
                     Button(L10n.text("复制全文", "Copy full text")) { copyFullText() }
                 }
             }
         }
-        .onAppear { refresh() }
+        .onAppear { loadEntry() }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { refresh() }
+            if phase == .active { loadEntry() }
         }
     }
 
-    private func refresh() {
-        entry = VoiceHistoryStore.shared.entries().first { $0.id == entryID }
-        if entry == nil {
-            copyTask?.cancel()
-            copied = false
+    private func loadEntry(copyWhenFound: Bool = false) {
+        Task {
+            let found = await Task.detached(priority: .userInitiated) {
+                VoiceHistoryStore.shared.entries().first { $0.id == entryID }
+            }.value
+            entry = found
+            hasLoaded = true
+            guard let found else {
+                copyFeedback.reset()
+                return
+            }
+            if copyWhenFound { copyFeedback.copy(found.text) }
         }
     }
 
     private func copyFullText() {
-        refresh()
-        guard let entry else { return }
-        UIPasteboard.general.string = entry.text
-        copied = true
-        copyTask?.cancel()
-        copyTask = Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if !Task.isCancelled { copied = false }
-        }
+        loadEntry(copyWhenFound: true)
     }
 }
 
@@ -1888,10 +1935,7 @@ private struct VoiceDebugLogView: View {
     @State private var selectedTab: SectionTab = .crashes
     @State private var reports: [CrashReport] = []
     @State private var logText = ""
-    @State private var exportBundle = ""
-    @State private var copiedLog = false
-    @State private var copiedBundle = false
-    @State private var copyTask: Task<Void, Never>?
+    @StateObject private var copyFeedback = CopyFeedback()
     @State private var level = VoiceDebugLog.minimumLevel
 
     var body: some View {
@@ -1920,7 +1964,7 @@ private struct VoiceDebugLogView: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 ShareLink(
-                    item: exportBundle,
+                    item: DiagnosticBundleItem(),
                     preview: SharePreview(L10n.text("YaH 诊断包", "YaH Diagnostic Bundle"))
                 ) {
                     Label(L10n.text("导出诊断包", "Export"), systemImage: "square.and.arrow.up")
@@ -1940,10 +1984,11 @@ private struct VoiceDebugLogView: View {
 
     @ViewBuilder
     private var crashesContent: some View {
+        let copiedBundle = copyFeedback.isCopied("bundle")
         List {
             Section {
                 Button {
-                    copyText(exportBundle, markBundle: true)
+                    copyDiagnosticBundle()
                 } label: {
                     Label(
                         copiedBundle ? L10n.text("已复制诊断包", "Diagnostic Bundle Copied") : L10n.text("复制完整诊断包", "Copy Diagnostic Bundle"),
@@ -1952,8 +1997,13 @@ private struct VoiceDebugLogView: View {
                 }
                 if !reports.isEmpty {
                     Button(role: .destructive) {
-                        CrashDiagnostics.clearReports()
-                        reload()
+                        reports = []
+                        Task {
+                            await Task.detached(priority: .userInitiated) {
+                                CrashDiagnostics.clearReports()
+                            }.value
+                            reload()
+                        }
                     } label: {
                         Label(L10n.text("清空诊断记录", "Clear Reports"), systemImage: "trash")
                     }
@@ -2013,16 +2063,21 @@ private struct VoiceDebugLogView: View {
             Divider()
 
             HStack(spacing: 16) {
-                Button(copiedLog ? L10n.text("已复制", "Copied") : L10n.text("复制日志", "Copy Log")) {
-                    copyText(logText, markBundle: false)
+                Button(copyFeedback.isCopied("log") ? L10n.text("已复制", "Copied") : L10n.text("复制日志", "Copy Log")) {
+                    copyFeedback.copy(logText, tag: "log")
                 }
                 .disabled(logText.isEmpty)
 
                 Spacer()
 
                 Button(L10n.text("清空日志", "Clear Log"), role: .destructive) {
-                    VoiceDebugLog.clear()
-                    reload()
+                    logText = ""
+                    Task {
+                        await Task.detached(priority: .userInitiated) {
+                            VoiceDebugLog.clear()
+                        }.value
+                        reload()
+                    }
                 }
                 .disabled(logText.isEmpty)
             }
@@ -2044,22 +2099,21 @@ private struct VoiceDebugLogView: View {
     }
 
     private func reload() {
-        reports = CrashDiagnostics.listReports()
-        logText = VoiceDebugLog.read()
-        exportBundle = CrashDiagnostics.exportDiagnosticBundle()
+        Task {
+            let (loadedReports, loadedLog) = await Task.detached(priority: .userInitiated) {
+                (CrashDiagnostics.listReports(), VoiceDebugLog.read())
+            }.value
+            reports = loadedReports
+            logText = loadedLog
+        }
     }
 
-    private func copyText(_ text: String, markBundle: Bool) {
-        UIPasteboard.general.string = text
-        copiedBundle = markBundle
-        copiedLog = !markBundle
-        copyTask?.cancel()
-        copyTask = Task {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            if !Task.isCancelled {
-                copiedBundle = false
-                copiedLog = false
-            }
+    private func copyDiagnosticBundle() {
+        Task {
+            let bundle = await Task.detached(priority: .userInitiated) {
+                CrashDiagnostics.exportDiagnosticBundle()
+            }.value
+            copyFeedback.copy(bundle, tag: "bundle")
         }
     }
 }
@@ -2130,8 +2184,7 @@ private struct CrashReportRow: View {
 
 private struct CrashReportDetailView: View {
     let report: CrashReport
-    @State private var copied = false
-    @State private var copyTask: Task<Void, Never>?
+    @StateObject private var copyFeedback = CopyFeedback()
 
     var body: some View {
         ScrollView {
@@ -2156,14 +2209,8 @@ private struct CrashReportDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button(copied ? L10n.text("已复制", "Copied") : L10n.text("复制", "Copy")) {
-                    UIPasteboard.general.string = report.content
-                    copied = true
-                    copyTask?.cancel()
-                    copyTask = Task {
-                        try? await Task.sleep(nanoseconds: 1_500_000_000)
-                        if !Task.isCancelled { copied = false }
-                    }
+                Button(copyFeedback.isCopied() ? L10n.text("已复制", "Copied") : L10n.text("复制", "Copy")) {
+                    copyFeedback.copy(report.content)
                 }
                 ShareLink(item: report.content, preview: SharePreview(report.fileName)) {
                     Label(L10n.text("分享", "Share"), systemImage: "square.and.arrow.up")

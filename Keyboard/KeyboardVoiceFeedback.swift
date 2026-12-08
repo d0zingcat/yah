@@ -71,6 +71,16 @@ private final class KeyboardOrbWaveformView: UIView {
     }
 
     private static let restingBarHeights = Array(repeating: KeyboardVoiceWaveform.minimumHeight, count: KeyboardVoiceWaveform.barCount)
+    private static let pillInk = UIColor(white: 0.10, alpha: 1)
+    private static let pillInkCGColor = pillInk.cgColor
+    private static let pillTrackCGColor = pillInk.withAlphaComponent(0.22).cgColor
+    private static let pillFillColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(white: 0.90, alpha: 1)
+            : UIColor(white: 0.97, alpha: 1)
+    }
+    private static let micSymbolConfig = UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)
+
     private var targetEnergies = Array(repeating: CGFloat.zero, count: KeyboardVoiceWaveform.barCount)
     private var targetBarHeights = restingBarHeights
     private var barHeights = restingBarHeights
@@ -81,6 +91,9 @@ private final class KeyboardOrbWaveformView: UIView {
     private var elapsed: CGFloat = 0
     private var ripplePhase: CGFloat = 0
     private var mode: Mode = .idle
+    private var resolvedInkCGColor: CGColor = UIColor.label.cgColor
+    private var resolvedFillCGColor: CGColor = pillFillColor.cgColor
+    private var cachedMicImage: UIImage?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -88,6 +101,7 @@ private final class KeyboardOrbWaveformView: UIView {
         backgroundColor = .clear
         contentMode = .redraw
         isUserInteractionEnabled = false
+        rebuildAppearanceCache()
         NotificationCenter.default.addObserver(
             self, selector: #selector(updateAnimation),
             name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil
@@ -110,9 +124,18 @@ private final class KeyboardOrbWaveformView: UIView {
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) {
+        if traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection)
+            || traitCollection.displayScale != previousTraitCollection?.displayScale {
+            rebuildAppearanceCache()
             setNeedsDisplay()
         }
+    }
+
+    private func rebuildAppearanceCache() {
+        resolvedInkCGColor = UIColor.label.resolvedColor(with: traitCollection).cgColor
+        resolvedFillCGColor = Self.pillFillColor.resolvedColor(with: traitCollection).cgColor
+        cachedMicImage = UIImage(systemName: "mic.fill", withConfiguration: Self.micSymbolConfig)?
+            .withTintColor(Self.pillInk, renderingMode: .alwaysOriginal)
     }
 
     func update(levels: [Float], mode: Mode) {
@@ -193,9 +216,7 @@ private final class KeyboardOrbWaveformView: UIView {
 
     override func draw(_ rect: CGRect) {
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        guard bounds.width > 1, bounds.height > 1 else { return }
-        let ink = UIColor.label.resolvedColor(with: traitCollection)
-        let pillInk = UIColor(white: 0.10, alpha: 1)
+        guard bounds.width > 1, bounds.height > 1, let context = UIGraphicsGetCurrentContext() else { return }
         let finishing = mode == .finishing
 
         let pillSize = CGSize(
@@ -215,95 +236,82 @@ private final class KeyboardOrbWaveformView: UIView {
             width: baseRect.width * pulse,
             height: baseRect.height * pulse
         )
-        let fill = UIColor { traits in
-            traits.userInterfaceStyle == .dark
-                ? UIColor(white: 0.90, alpha: 1)
-                : UIColor(white: 0.97, alpha: 1)
-        }
 
         if !finishing, displayLink != nil {
+            context.saveGState()
+            context.setStrokeColor(resolvedInkCGColor)
+            context.setLineWidth(1.75)
             for ring in 0..<3 {
                 let progress = (ripplePhase + CGFloat(ring) / 3).truncatingRemainder(dividingBy: 1)
                 let expansion = 5 + progress * 16
                 let rippleRect = coreRect.insetBy(dx: -expansion, dy: -expansion * 0.55)
                 let alpha = (0.20 + energy * 0.22) * (1 - progress)
-                let ripple = UIBezierPath(roundedRect: rippleRect, cornerRadius: rippleRect.height / 2)
-                ripple.lineWidth = 1.75
-                ink.withAlphaComponent(alpha).setStroke()
-                ripple.stroke()
+                let cornerRadius = min(rippleRect.width, rippleRect.height) / 2
+                context.setAlpha(alpha)
+                context.addPath(CGPath(roundedRect: rippleRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+                context.strokePath()
             }
+            context.restoreGState()
         }
 
-        fill.setFill()
-        UIBezierPath(roundedRect: coreRect, cornerRadius: coreRect.height / 2).fill()
+        let coreCorner = min(coreRect.width, coreRect.height) / 2
+        context.setFillColor(resolvedFillCGColor)
+        context.addPath(CGPath(roundedRect: coreRect, cornerWidth: coreCorner, cornerHeight: coreCorner, transform: nil))
+        context.fillPath()
 
         if finishing {
-            drawLoadingRing(at: center, radius: 12, color: pillInk)
+            drawLoadingRing(in: context, at: center, radius: 12)
             return
         }
 
-        let icon = UIImage(
-            systemName: "mic.fill",
-            withConfiguration: UIImage.SymbolConfiguration(pointSize: 24, weight: .medium)
-        )
         let iconRect = CGRect(x: center.x - 51, y: center.y - 13, width: 26, height: 26)
-        icon?.withTintColor(pillInk, renderingMode: .alwaysOriginal).draw(in: iconRect)
+        cachedMicImage?.draw(in: iconRect)
 
         let barWidth: CGFloat = 4
         let pitch: CGFloat = 10
         let startX = center.x - 13
+        let barsPath = CGMutablePath()
         for (index, height) in barHeights.enumerated() {
             let bar = CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height)
-            pillInk.withAlphaComponent(0.72 + energy * 0.28).setFill()
-            UIBezierPath(roundedRect: bar, cornerRadius: barWidth / 2).fill()
+            let barCorner = min(barWidth, height) / 2
+            barsPath.addRoundedRect(in: bar, cornerWidth: barCorner, cornerHeight: barCorner)
         }
+        context.saveGState()
+        context.setFillColor(Self.pillInkCGColor)
+        context.setAlpha(0.72 + energy * 0.28)
+        context.addPath(barsPath)
+        context.fillPath()
+        context.restoreGState()
     }
 
-    private func drawLoadingRing(at center: CGPoint, radius: CGFloat, color: UIColor) {
+    private func drawLoadingRing(in context: CGContext, at center: CGPoint, radius: CGFloat) {
         let lineWidth = max(2, radius * 0.16)
-        let track = circlePath(at: center, radius: radius)
-        track.lineWidth = lineWidth
-        color.withAlphaComponent(0.22).setStroke()
-        track.stroke()
+        context.setLineWidth(lineWidth)
+        context.setStrokeColor(Self.pillTrackCGColor)
+        let ovalRect = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        context.strokeEllipse(in: ovalRect)
 
         let rotation = (elapsed / 0.9).truncatingRemainder(dividingBy: 1) * 2 * .pi
         let startAngle = rotation - .pi / 2
-        let arc = UIBezierPath(arcCenter: center, radius: radius, startAngle: startAngle,
-                               endAngle: startAngle + .pi * 0.7, clockwise: true)
-        arc.lineWidth = lineWidth
-        arc.lineCapStyle = .round
-        color.setStroke()
-        arc.stroke()
-    }
-
-    private func drawCircle(at center: CGPoint, radius: CGFloat, color: UIColor) {
-        color.setFill()
-        circlePath(at: center, radius: radius).fill()
-    }
-
-    private func circlePath(at center: CGPoint, radius: CGFloat) -> UIBezierPath {
-        UIBezierPath(ovalIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+        context.setStrokeColor(Self.pillInkCGColor)
+        context.setLineCap(.round)
+        context.addArc(center: center, radius: radius, startAngle: startAngle, endAngle: startAngle + .pi * 0.7, clockwise: false)
+        context.strokePath()
     }
 }
 
 final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
-    enum DirectMode: Equatable { case permissions, starting, listening, finishing, failed }
+    enum DirectMode: Equatable { case starting, listening, finishing }
     var onCancel: (() -> Void)?
     var onStop: (() -> Void)?
     var onEndStandby: (() -> Void)?
     var onPanelTap: (() -> Void)?
     var onPrimaryAction: (() -> Void)?
-    var onAuthorize: (() -> Void)?
 
     private let orbView = KeyboardOrbWaveformView()
     private let statusLabel = UILabel()
     private let draftLabel = UILabel()
     private let cancelButton = UIButton(type: .system)
-    private let permissionMessage = UILabel()
-    private let permissionButton = UIButton(type: .system)
-    private let permissionCancelButton = UIButton(type: .system)
-    private let settingsContainer = UIView()
-    private let permissionContent = UIStackView()
     private let activeContainer = UIView()
     private var directMode: DirectMode?
 
@@ -342,32 +350,6 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         cancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
         activeContainer.addSubview(cancelButton)
 
-        permissionMessage.font = .preferredFont(forTextStyle: .body)
-        permissionMessage.adjustsFontForContentSizeCategory = true
-        permissionMessage.textColor = .secondaryLabel
-        permissionMessage.numberOfLines = 0
-        permissionMessage.textAlignment = .center
-        permissionButton.accessibilityIdentifier = "voice-permission-authorize"
-        permissionButton.addAction(UIAction { [weak self] _ in self?.onAuthorize?() }, for: .touchUpInside)
-        settingsContainer.heightAnchor.constraint(equalToConstant: 36).isActive = true
-
-        permissionCancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
-        let permissionActions = UIStackView(arrangedSubviews: [permissionCancelButton, permissionButton])
-        permissionActions.spacing = 10
-        permissionActions.distribution = .fillEqually
-        permissionActions.translatesAutoresizingMaskIntoConstraints = false
-        permissionActions.heightAnchor.constraint(equalToConstant: 42).isActive = true
-
-        permissionContent.axis = .vertical
-        permissionContent.spacing = 10
-        permissionContent.alignment = .center
-        permissionContent.addArrangedSubview(permissionMessage)
-        permissionContent.addArrangedSubview(permissionActions)
-        permissionContent.addArrangedSubview(settingsContainer)
-        permissionContent.translatesAutoresizingMaskIntoConstraints = false
-        permissionContent.isHidden = true
-        addSubview(permissionContent)
-
         let preferredOrbSize = orbView.widthAnchor.constraint(equalToConstant: 220)
         preferredOrbSize.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -395,14 +377,7 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
             statusLabel.topAnchor.constraint(equalTo: orbView.bottomAnchor, constant: 4),
             statusLabel.bottomAnchor.constraint(lessThanOrEqualTo: activeContainer.bottomAnchor, constant: -8),
             statusLabel.leadingAnchor.constraint(equalTo: activeContainer.leadingAnchor, constant: 16),
-            statusLabel.trailingAnchor.constraint(equalTo: activeContainer.trailingAnchor, constant: -16),
-
-            permissionContent.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20),
-            permissionContent.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -20),
-            permissionContent.centerYAnchor.constraint(equalTo: centerYAnchor),
-            permissionActions.widthAnchor.constraint(equalTo: permissionContent.widthAnchor),
-            permissionMessage.widthAnchor.constraint(equalTo: permissionContent.widthAnchor),
-            settingsContainer.widthAnchor.constraint(equalTo: permissionContent.widthAnchor)
+            statusLabel.trailingAnchor.constraint(equalTo: activeContainer.trailingAnchor, constant: -16)
         ])
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handlePanelTap))
@@ -415,23 +390,7 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
 
     func refreshDisplayLanguage() {
         cancelButton.accessibilityLabel = L10n.text("取消录音", "Cancel Recording")
-        let speechLanguage = L10n.language.rawValue
-        cancelButton.accessibilityLanguage = speechLanguage
-        permissionButton.accessibilityLanguage = speechLanguage
-        permissionCancelButton.accessibilityLanguage = speechLanguage
-        permissionButton.setTitle(L10n.text("立即开启", "Enable"), for: .normal)
-        permissionCancelButton.setTitle(L10n.text("取消", "Cancel"), for: .normal)
-    }
-
-    func setSettingsView(_ settingsView: UIView) {
-        settingsView.translatesAutoresizingMaskIntoConstraints = false
-        settingsContainer.addSubview(settingsView)
-        NSLayoutConstraint.activate([
-            settingsView.leadingAnchor.constraint(equalTo: settingsContainer.leadingAnchor),
-            settingsView.trailingAnchor.constraint(equalTo: settingsContainer.trailingAnchor),
-            settingsView.topAnchor.constraint(equalTo: settingsContainer.topAnchor),
-            settingsView.bottomAnchor.constraint(equalTo: settingsContainer.bottomAnchor)
-        ])
+        cancelButton.accessibilityLanguage = L10n.language.rawValue
     }
 
     func hide() {
@@ -442,19 +401,6 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
 
     func renderDirect(title: String, message: String, levels: [Float], mode: DirectMode, actionTitle: String?) {
         directMode = mode
-        let isPermissionOrFailed = (mode == .permissions || mode == .failed)
-        activeContainer.isHidden = isPermissionOrFailed
-        permissionContent.isHidden = !isPermissionOrFailed
-
-        if isPermissionOrFailed {
-            orbView.update(levels: [], mode: .idle)
-            permissionMessage.text = message
-            permissionButton.isHidden = mode != .permissions
-            permissionButton.isEnabled = mode == .permissions
-            settingsContainer.isHidden = mode != .failed
-            return
-        }
-
         statusLabel.text = title
         let trimmed = message.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         draftLabel.text = trimmed
@@ -467,7 +413,6 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         case .listening: orbMode = .listening
         case .starting: orbMode = .starting
         case .finishing: orbMode = .finishing
-        case .permissions, .failed: orbMode = .idle
         }
         orbView.update(levels: levels, mode: orbMode)
     }

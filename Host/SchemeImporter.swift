@@ -122,8 +122,12 @@ private actor SchemeImporter {
     }
 }
 
+private func visibleFileError(_ error: Error) -> String? {
+    (error as NSError).code == NSUserCancelledError ? nil : error.localizedDescription
+}
+
 struct CommunitySchemeSettings: View {
-    @State private var installed = CommunitySchemes.installed()
+    @State private var installed: CommunitySchemes?
     @State private var picking = false
     @State private var working = false
     @State private var message = ""
@@ -153,10 +157,14 @@ struct CommunitySchemeSettings: View {
             }
         }
         .navigationTitle(L10n.text("社区方案", "Community Schemes"))
+        .task {
+            let loaded = await Task.detached(priority: .userInitiated) { CommunitySchemes.installed() }.value
+            if installed == nil { installed = loaded }
+        }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             switch result {
             case .failure(let error):
-                if (error as NSError).code != NSUserCancelledError { message = error.localizedDescription }
+                if let errorMessage = visibleFileError(error) { message = errorMessage }
             case .success(let url):
                 working = true
                 message = ""
@@ -225,15 +233,10 @@ private struct PersonalLexiconSettings: View {
             }
             Section {
                 ForEach(Array(matches.prefix(100))) { item in
-                    Button { open(item) } label: {
-                        VStack(alignment: .leading) {
-                            Text(item.phrase).foregroundStyle(.primary)
-                            Text(L10n.text("\(item.code) · 权重 \(item.weight)", "\(item.code) · Weight \(item.weight)")).font(.caption).foregroundStyle(.secondary)
+                    Button { open(item) } label: { entryRow(item) }
+                        .swipeActions {
+                            Button(L10n.text("删除", "Delete"), role: .destructive) { run { try await PersonalLexiconStore.shared.change(removing: item) } }
                         }
-                    }
-                    .swipeActions {
-                        Button(L10n.text("删除", "Delete"), role: .destructive) { run { try await PersonalLexiconStore.shared.change(removing: item) } }
-                    }
                 }
                 if matches.dropFirst(100).first != nil { Text(L10n.text("请搜索以查看其他词条。", "Search to find more entries.")).foregroundStyle(.secondary) }
             } header: { Text(L10n.text("个人词库（\(entries.count)）", "Personal Dictionary (\(entries.count))")) }
@@ -283,11 +286,23 @@ private struct PersonalLexiconSettings: View {
                     } catch { message = error.localizedDescription }
                 }
             case .failure(let error):
-                if (error as NSError).code != NSUserCancelledError { message = error.localizedDescription }
+                if let errorMessage = visibleFileError(error) { message = errorMessage }
             }
         }
         .fileExporter(isPresented: $exporting, document: exporting ? PhraseTableDocument(entries: entries) : nil, contentType: .plainText, defaultFilename: "custom_phrase") { result in
-            if case .failure(let error) = result, (error as NSError).code != NSUserCancelledError { message = error.localizedDescription }
+            if case .failure(let error) = result, let errorMessage = visibleFileError(error) { message = errorMessage }
+        }
+    }
+
+    private func entryRow(_ entry: PersonalLexicon.Entry, oldWeight: Int32? = nil) -> some View {
+        let detail = oldWeight.map {
+            L10n.text("\(entry.code) · 权重 \($0) → \(entry.weight)", "\(entry.code) · Weight \($0) → \(entry.weight)")
+        } ?? L10n.text("\(entry.code) · 权重 \(entry.weight)", "\(entry.code) · Weight \(entry.weight)")
+        return VStack(alignment: .leading) {
+            Text(entry.phrase).foregroundStyle(.primary)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -311,16 +326,7 @@ private struct PersonalLexiconSettings: View {
                 if !preview.sampleChanges.isEmpty {
                     Section(L10n.text("变化", "Changes")) {
                         ForEach(preview.sampleChanges, id: \.entry.id) { change in
-                            VStack(alignment: .leading) {
-                                Text(change.entry.phrase).foregroundStyle(.primary)
-                                if let old = change.oldWeight {
-                                    Text(L10n.text("\(change.entry.code) · 权重 \(old) → \(change.entry.weight)", "\(change.entry.code) · Weight \(old) → \(change.entry.weight)"))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                } else {
-                                    Text(L10n.text("\(change.entry.code) · 权重 \(change.entry.weight)", "\(change.entry.code) · Weight \(change.entry.weight)"))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
+                            entryRow(change.entry, oldWeight: change.oldWeight)
                         }
                     }
                 }
