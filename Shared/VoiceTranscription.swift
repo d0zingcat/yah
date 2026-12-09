@@ -7,12 +7,27 @@ protocol VoiceTranscriptionProvider {
     ) async throws -> String
 }
 
+enum VoiceTranscriptionTimeout {
+    static let requestTimeout: TimeInterval = 15
+    static let resourceTimeout: TimeInterval = 20
+    static let totalTimeout: TimeInterval = 30
+
+    static let defaultSession: URLSession = {
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = requestTimeout
+        configuration.timeoutIntervalForResource = resourceTimeout
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration)
+    }()
+}
+
 enum VoiceTranscriptionError: LocalizedError {
     case missingAPIKey
     case invalidEndpoint
     case unreadableAudio
     case invalidResponse
     case noSpeech
+    case timedOut
     case server(status: Int, message: String)
 
     var errorDescription: String? {
@@ -27,6 +42,8 @@ enum VoiceTranscriptionError: LocalizedError {
             L10n.text("语音服务返回了无法识别的结果。", "The voice service returned an unreadable result.")
         case .noSpeech:
             L10n.text("未识别到语音内容。", "No speech was detected.")
+        case .timedOut:
+            L10n.text("语音转写超时，请检查网络后重试。", "Voice transcription timed out. Check your connection and try again.")
         case .server(let status, let message):
             L10n.text("转写失败（\(status)）：\(message)", "Transcription failed (\(status)). \(message)")
         }
@@ -43,10 +60,14 @@ extension VoiceTranscriptionError {
             default: return false
             }
         }
-        if case .server(let status, _) = error as? VoiceTranscriptionError {
+        switch error as? VoiceTranscriptionError {
+        case .timedOut:
+            return true
+        case .server(let status, _):
             return status == 408 || status == 429 || status >= 500
+        default:
+            return false
         }
-        return false
     }
 
     static func reason(for error: Error) -> String {
@@ -54,6 +75,7 @@ extension VoiceTranscriptionError {
             return urlError.code == .timedOut ? L10n.text("网络超时", "the connection timed out") : L10n.text("网络连接失败", "the network connection failed")
         }
         switch error as? VoiceTranscriptionError {
+        case .timedOut: return L10n.text("网络超时", "the connection timed out")
         case .server(let status, _): return status == 429 ? L10n.text("服务繁忙", "the service is busy") : L10n.text("服务异常 \(status)", "the service returned error \(status)")
         case .invalidResponse: return L10n.text("服务返回格式异常", "the service returned an invalid response")
         case .noSpeech: return L10n.text("未识别到语音内容", "no speech was detected")
@@ -112,7 +134,7 @@ private enum TranscriptionHTTPClient {
         body.append(audio)
         body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
 
-        var request = URLRequest(url: endpoint, timeoutInterval: 120)
+        var request = URLRequest(url: endpoint, timeoutInterval: VoiceTranscriptionTimeout.requestTimeout)
         request.httpMethod = "POST"
         request.setValue(
             "multipart/form-data; boundary=\(boundary)",
@@ -144,7 +166,7 @@ private enum TranscriptionHTTPClient {
 struct OpenAITranscriptionProvider: VoiceTranscriptionProvider {
     private let session: URLSession
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = VoiceTranscriptionTimeout.defaultSession) {
         self.session = session
     }
 
@@ -205,7 +227,7 @@ struct ElevenLabsTranscriptionProvider: VoiceTranscriptionProvider {
 
     private let session: URLSession
 
-    init(session: URLSession = .shared) {
+    init(session: URLSession = VoiceTranscriptionTimeout.defaultSession) {
         self.session = session
     }
 

@@ -1054,15 +1054,29 @@ private struct VoiceSetupView: View {
         do {
             guard let stored = try VoiceConfigurationStore.load() else { throw VoiceTranscriptionError.missingAPIKey }
             let provider = VoiceTranscriptionProviderFactory.make(for: stored)
-            var attempt = 0
-            let result: String
-            while true {
-                do { result = try await provider.transcribe(audioURL: audioURL, configuration: stored); break }
-                catch {
-                    attempt += 1
-                    guard attempt <= 2, VoiceTranscriptionError.isTransient(error), !Task.isCancelled else { throw error }
-                    try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
+            let result = try await withThrowingTaskGroup(of: String.self) { group in
+                group.addTask {
+                    let deadline = Date().addingTimeInterval(VoiceTranscriptionTimeout.totalTimeout)
+                    var attempt = 0
+                    while true {
+                        do { return try await provider.transcribe(audioURL: audioURL, configuration: stored) }
+                        catch {
+                            attempt += 1
+                            guard attempt <= 2,
+                                  VoiceTranscriptionError.isTransient(error),
+                                  !Task.isCancelled,
+                                  deadline.timeIntervalSinceNow > 2 else { throw error }
+                            try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
+                        }
+                    }
                 }
+                group.addTask {
+                    try await Task.sleep(for: .seconds(VoiceTranscriptionTimeout.totalTimeout))
+                    throw VoiceTranscriptionError.timedOut
+                }
+                defer { group.cancelAll() }
+                guard let value = try await group.next() else { throw CancellationError() }
+                return value
             }
             try Task.checkCancellation()
             transcript = result
