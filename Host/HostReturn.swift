@@ -29,6 +29,40 @@ enum KnownAppSchemes {
     }
 }
 
+enum ObjCRuntime {
+    static func objectIvar(named name: String, on object: AnyObject) -> AnyObject? {
+        var cls: AnyClass? = type(of: object)
+        while let current = cls, current != NSObject.self {
+            if let ivar = class_getInstanceVariable(current, name) {
+                let enc = ivar_getTypeEncoding(ivar).map { String(cString: $0) } ?? ""
+                return enc.hasPrefix("@") ? object_getIvar(object, ivar) as AnyObject? : nil
+            }
+            cls = class_getSuperclass(current)
+        }
+        return nil
+    }
+
+    static func firstIvarObject(ofClassName targetClassName: String, on object: NSObject) -> NSObject? {
+        var cls: AnyClass? = type(of: object)
+        while let current = cls, current != NSObject.self {
+            var count: UInt32 = 0
+            if let ivars = class_copyIvarList(current, &count) {
+                defer { free(ivars) }
+                for i in 0..<Int(count) {
+                    let ivar = ivars[i]
+                    let enc = ivar_getTypeEncoding(ivar).map { String(cString: $0) } ?? ""
+                    guard enc.hasPrefix("@"),
+                          let val = object_getIvar(object, ivar) as? NSObject,
+                          NSStringFromClass(type(of: val)) == targetClassName else { continue }
+                    return val
+                }
+            }
+            cls = class_getSuperclass(current)
+        }
+        return nil
+    }
+}
+
 @MainActor
 final class HostReturn {
     enum Outcome { case opened, failed, noTarget, skipped }
@@ -40,51 +74,40 @@ final class HostReturn {
 
     /// Parses the optional `host` query item of a standby URL; empty or YaH-owned values are dropped.
     nonisolated static func hostHint(from url: URL) -> String? {
-        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
-              let value = items.first(where: { $0.name == "host" })?.value,
+        guard let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first(where: { $0.name == "host" })?.value,
               HostAppObserver.isAcceptable(value) else { return nil }
         return value
     }
 
+    private func resolvedBundleID(hint: String?) -> String? {
+        if let hint, HostAppObserver.isAcceptable(hint) { return hint }
+        if let recent = HostAppObserver.shared.recentHost(), HostAppObserver.isAcceptable(recent) { return recent }
+        return nil
+    }
+
     func canAttemptReturn(hint: String?) -> Bool {
-        if findSystemNavigationAction() != nil { return true }
-        let bundleID: String?
-        if let hint, HostAppObserver.isAcceptable(hint) {
-            bundleID = hint
-        } else {
-            bundleID = HostAppObserver.shared.recentHost()
-        }
-        guard let bundleID, HostAppObserver.isAcceptable(bundleID) else { return false }
-        return true
+        findSystemNavigationAction() != nil || resolvedBundleID(hint: hint) != nil
     }
 
     /// Returns to the host app using its registered URL scheme, falling back to system navigation / workspace.
     func returnToHost(hint: String?, waitForHost: Bool = false) async -> Outcome {
         let defaults = UserDefaults.standard
         let enabled = defaults.object(forKey: Self.settingsKey) == nil || defaults.bool(forKey: Self.settingsKey)
-        guard enabled, !attemptInFlight else { return .skipped }
+        guard enabled, !attemptInFlight, !Task.isCancelled,
+              UIApplication.shared.applicationState != .background else { return .skipped }
         attemptInFlight = true
         defer { attemptInFlight = false }
 
-        guard !Task.isCancelled else { return .skipped }
-        guard UIApplication.shared.applicationState != .background else { return .skipped }
-
-        var bundleID: String?
-        if let hint, HostAppObserver.isAcceptable(hint) {
-            bundleID = hint
-        } else {
-            bundleID = HostAppObserver.shared.recentHost()
-            if bundleID == nil, waitForHost {
-                bundleID = await HostAppObserver.shared.waitForHost(timeout: 2)
-                guard !Task.isCancelled else { return .skipped }
-                guard UIApplication.shared.applicationState != .background else { return .skipped }
-            }
+        var bundleID = resolvedBundleID(hint: hint)
+        if bundleID == nil, waitForHost {
+            bundleID = await HostAppObserver.shared.waitForHost(timeout: 2)
+            guard !Task.isCancelled, UIApplication.shared.applicationState != .background else { return .skipped }
         }
         guard !Task.isCancelled else { return .skipped }
 
         if let bundleID, HostAppObserver.isAcceptable(bundleID), let url = KnownAppSchemes.url(for: bundleID) {
-            let opened = await open(url)
-            if opened {
+            if await open(url) {
                 VoiceDebugLog.info("Host", "return via=urlScheme bundle=\(bundleID)")
                 return .opened
             }
@@ -113,61 +136,24 @@ final class HostReturn {
         let ivarName = ["_system", "Navigation", "Action"].joined()
         let actionClassName = ["UISystem", "Navigation", "Action"].joined()
         let app = UIApplication.shared
-        if let ivar = class_getInstanceVariable(type(of: app), ivarName),
-           let action = object_getIvar(app, ivar) as? NSObject {
-            return action
-        }
+        if let action = ObjCRuntime.objectIvar(named: ivarName, on: app) as? NSObject { return action }
         for scene in app.connectedScenes {
-            if let ivar = class_getInstanceVariable(type(of: scene), ivarName),
-               let action = object_getIvar(scene, ivar) as? NSObject {
-                return action
-            }
-            if let found = findObject(ofClassName: actionClassName, insideScene: scene) {
-                return found
-            }
+            if let action = ObjCRuntime.objectIvar(named: ivarName, on: scene) as? NSObject { return action }
+            if let found = findObject(ofClassName: actionClassName, insideScene: scene) { return found }
         }
         return nil
     }
 
     private func findObject(ofClassName targetClassName: String, insideScene scene: UIScene) -> NSObject? {
         for containerIvarName in ["_flattenedBSActionResponders", "_registeredComponents"] {
-            guard let ivar = class_getInstanceVariable(type(of: scene), containerIvarName),
-                  let container = object_getIvar(scene, ivar) else { continue }
-            let objects: [NSObject]
-            if let arr = container as? [NSObject] {
-                objects = arr
-            } else if let dict = container as? [AnyHashable: NSObject] {
-                objects = Array(dict.values)
-            } else {
-                continue
-            }
+            guard let container = ObjCRuntime.objectIvar(named: containerIvarName, on: scene) else { continue }
+            let objects: [NSObject] = (container as? [NSObject]) ?? (container as? [AnyHashable: NSObject]).map { Array($0.values) } ?? []
             for obj in objects {
-                if let hit = findIvarValue(ofClassName: targetClassName, on: obj) {
+                if let hit = ObjCRuntime.firstIvarObject(ofClassName: targetClassName, on: obj) {
                     VoiceDebugLog.info("Host", "found \(targetClassName) on \(type(of: obj)) via \(containerIvarName)")
                     return hit
                 }
             }
-        }
-        return nil
-    }
-
-    private func findIvarValue(ofClassName targetClassName: String, on object: NSObject) -> NSObject? {
-        var cls: AnyClass? = type(of: object)
-        while let current = cls, current != NSObject.self {
-            var count: UInt32 = 0
-            if let ivars = class_copyIvarList(current, &count) {
-                defer { free(ivars) }
-                for i in 0..<Int(count) {
-                    let ivar = ivars[i]
-                    let typeEnc = ivar_getTypeEncoding(ivar).map { String(cString: $0) } ?? ""
-                    guard typeEnc.hasPrefix("@"),
-                          let val = object_getIvar(object, ivar) as? NSObject else { continue }
-                    if NSStringFromClass(type(of: val)) == targetClassName {
-                        return val
-                    }
-                }
-            }
-            cls = class_getSuperclass(current)
         }
         return nil
     }
@@ -177,29 +163,24 @@ final class HostReturn {
             VoiceDebugLog.info("Host", "systemNavigationAction not found")
             return false
         }
-        let destinationsKey = ["destin", "ations"].joined()
-        guard let destinations = action.value(forKey: destinationsKey) as? [NSNumber],
+        guard let destinations = action.value(forKey: ["destin", "ations"].joined()) as? [NSNumber],
               let first = destinations.first?.uintValue else {
             VoiceDebugLog.warning("Host", "systemNavigationAction has no destinations")
             return false
         }
-        let selName = ["sendResponse", "ForDestination:"].joined()
-        let selector = NSSelectorFromString(selName)
-        guard action.responds(to: selector),
-              let method = class_getInstanceMethod(type(of: action), selector) else {
+        let selector = NSSelectorFromString(["sendResponse", "ForDestination:"].joined())
+        guard action.responds(to: selector), let method = class_getInstanceMethod(type(of: action), selector) else {
             VoiceDebugLog.warning("Host", "systemNavigationAction missing sendResponse selector")
             return false
         }
         typealias SendResponseIMP = @convention(c) (AnyObject, Selector, UInt) -> ObjCBool
-        let imp = unsafeBitCast(method_getImplementation(method), to: SendResponseIMP.self)
-        let ok = imp(action, selector, first).boolValue
+        let ok = unsafeBitCast(method_getImplementation(method), to: SendResponseIMP.self)(action, selector, first).boolValue
         VoiceDebugLog.info("Host", "systemNavigationAction destination=\(first) ok=\(ok)")
         return ok
     }
 
     private func openViaWorkspace(bundleID: String) -> Bool {
-        let clsName = ["LSApplication", "Workspace"].joined()
-        guard let workspaceClass = NSClassFromString(clsName) as? NSObject.Type else {
+        guard let workspaceClass = NSClassFromString(["LSApplication", "Workspace"].joined()) as? NSObject.Type else {
             VoiceDebugLog.warning("Host", "workspace class not found")
             return false
         }
@@ -210,14 +191,12 @@ final class HostReturn {
             return false
         }
         let openSel = NSSelectorFromString(["openApplication", "WithBundleID:"].joined())
-        guard workspace.responds(to: openSel),
-              let method = class_getInstanceMethod(type(of: workspace), openSel) else {
+        guard workspace.responds(to: openSel), let method = class_getInstanceMethod(type(of: workspace), openSel) else {
             VoiceDebugLog.warning("Host", "workspace missing openApplication selector")
             return false
         }
         typealias OpenBundleIMP = @convention(c) (AnyObject, Selector, NSString) -> ObjCBool
-        let imp = unsafeBitCast(method_getImplementation(method), to: OpenBundleIMP.self)
-        let ok = imp(workspace, openSel, bundleID as NSString).boolValue
+        let ok = unsafeBitCast(method_getImplementation(method), to: OpenBundleIMP.self)(workspace, openSel, bundleID as NSString).boolValue
         VoiceDebugLog.info("Host", "workspace open bundle=\(bundleID) ok=\(ok)")
         return ok
     }
@@ -230,9 +209,7 @@ final class HostReturn {
                 finished = true
                 continuation.resume(returning: result)
             }
-            UIApplication.shared.open(url, options: [:]) { success in
-                Task { @MainActor in finish(success) }
-            }
+            UIApplication.shared.open(url, options: [:]) { success in Task { @MainActor in finish(success) } }
             Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 4_500_000_000)
                 finish(false)

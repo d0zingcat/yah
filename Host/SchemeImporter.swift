@@ -7,18 +7,16 @@ private enum SchemeImportError: LocalizedError {
     case missing, invalid(String), unavailable
     var errorDescription: String? {
         switch self {
-        case .missing: return L10n.text("文件夹顶层需要至少一个 .schema.yaml 方案文件。", "The folder must contain at least one .schema.yaml file at its top level.")
-        case .invalid(let id):
-            return L10n.text("无法部署方案「\(id)」。请检查方案文件、词典和依赖是否齐全。",
-                             "Could not deploy the scheme “\(id)”. Check that its scheme file, dictionaries, and dependencies are present.")
-        case .unavailable: return L10n.text("无法读取 YaH 内置的 Rime 数据。", "YaH could not read its built-in Rime data.")
+        case .missing: L10n.text("文件夹顶层需要至少一个 .schema.yaml 方案文件。", "The folder must contain at least one .schema.yaml file at its top level.")
+        case .invalid(let id): L10n.text("无法部署方案「\(id)」。请检查方案文件、词典和依赖是否齐全。",
+                                       "Could not deploy the scheme “\(id)”. Check that its scheme file, dictionaries, and dependencies are present.")
+        case .unavailable: L10n.text("无法读取 YaH 内置的 Rime 数据。", "YaH could not read its built-in Rime data.")
         }
     }
 }
 
 private actor SchemeImporter {
     static let shared = SchemeImporter()
-
     private var didSetup = false
 
     func install(from source: URL) throws -> CommunitySchemes {
@@ -50,8 +48,7 @@ private actor SchemeImporter {
         try fm.createDirectory(at: user, withIntermediateDirectories: true)
         try copySources(from: source, to: stage)
         let schemes = try deploy(ids: ids, data: stage, user: user)
-        let built = user.appendingPathComponent("build")
-        for file in try fm.contentsOfDirectory(at: built, includingPropertiesForKeys: nil) {
+        for file in try fm.contentsOfDirectory(at: user.appendingPathComponent("build"), includingPropertiesForKeys: nil) {
             let output = stage.appendingPathComponent("build").appendingPathComponent(file.lastPathComponent)
             if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
             try fm.copyItem(at: file, to: output)
@@ -83,7 +80,7 @@ private actor SchemeImporter {
             if values.isDirectory == true {
                 try fm.createDirectory(at: output, withIntermediateDirectories: true)
                 try copySources(from: file, to: output)
-            } else if values.isRegularFile == true && ["yaml","lua","txt","json","ocd2","gram","bin"].contains(file.pathExtension) {
+            } else if values.isRegularFile == true && ["yaml", "lua", "txt", "json", "ocd2", "gram", "bin"].contains(file.pathExtension) {
                 if fm.fileExists(atPath: output.path) { try fm.removeItem(at: output) }
                 try fm.copyItem(at: file, to: output)
             }
@@ -104,13 +101,12 @@ private actor SchemeImporter {
                     api.deployer_initialize(&traits)
                     defer { api.finalize() }
                     return try ids.map { id in
-                        let path = data.appendingPathComponent(id + ".schema.yaml").path
-                        guard api.deploy_schema(path) else { throw SchemeImportError.invalid(id) }
-                        let compiled = user.appendingPathComponent("build/" + id + ".schema.yaml")
-                        guard FileManager.default.fileExists(atPath: compiled.path) else { throw SchemeImportError.invalid(id) }
+                        guard api.deploy_schema(data.appendingPathComponent(id + ".schema.yaml").path),
+                              FileManager.default.fileExists(atPath: user.appendingPathComponent("build/" + id + ".schema.yaml").path)
+                        else { throw SchemeImportError.invalid(id) }
                         var config = RimeConfig()
                         guard api.schema_open(id, &config) else { throw SchemeImportError.invalid(id) }
-                        defer { api.config_close(&config) }
+                        defer { _ = api.config_close(&config) }
                         var display = [CChar](repeating: 0, count: 512)
                         let title = api.config_get_string(&config, "schema/name", &display, display.count) ? String(cString: display) : id
                         let alphabet = api.config_get_string(&config, "speller/alphabet", &display, display.count) ? String(cString: display) : nil
@@ -137,16 +133,16 @@ struct CommunitySchemeSettings: View {
             Section { NavigationLink(L10n.text("个人词库", "Personal Dictionary")) { PersonalLexiconSettings() } }
             Section(L10n.text("已导入", "Imported")) {
                 if let installed {
-                    ForEach(installed.schemes, id: \.id) { scheme in
-                        LabeledContent(scheme.name, value: scheme.id)
-                    }
-                } else { Text(L10n.text("尚未导入社区方案", "No community schemes imported yet")) }
+                    ForEach(installed.schemes, id: \.id) { LabeledContent($0.name, value: $0.id) }
+                } else {
+                    Text(L10n.text("尚未导入社区方案", "No community schemes imported yet"))
+                }
             }
             Section {
-                Button(working
-                       ? L10n.text("正在部署…", "Deploying…")
-                       : L10n.text("导入 Rime 方案文件夹", "Import Rime Scheme Folder")) { picking = true }
-                    .disabled(working)
+                Button(working ? L10n.text("正在部署…", "Deploying…") : L10n.text("导入 Rime 方案文件夹", "Import Rime Scheme Folder")) {
+                    picking = true
+                }
+                .disabled(working)
                 if working { ProgressView() }
                 if !message.isEmpty { Text(message) }
             } footer: {
@@ -209,15 +205,14 @@ private struct PersonalLexiconSettings: View {
     @State private var previewStale = false
 
     private var presentingImportPreview: Binding<Bool> {
-        Binding(
-            get: { importPreview != nil },
-            set: { if !$0 { importPreview = nil } }
-        )
+        Binding(get: { importPreview != nil }, set: { if !$0 { importPreview = nil } })
     }
 
     var body: some View {
         let preview = importPreview
-        let matches = entries.lazy.filter { search.isEmpty || $0.phrase.localizedCaseInsensitiveContains(search) || $0.code.localizedCaseInsensitiveContains(search) }
+        let matches = entries.lazy.filter {
+            search.isEmpty || $0.phrase.localizedCaseInsensitiveContains(search) || $0.code.localizedCaseInsensitiveContains(search)
+        }
         Form {
             Section {
                 Button(L10n.text("添加词条", "Add Entry")) { open(nil) }
@@ -235,37 +230,39 @@ private struct PersonalLexiconSettings: View {
                 ForEach(Array(matches.prefix(100))) { item in
                     Button { open(item) } label: { entryRow(item) }
                         .swipeActions {
-                            Button(L10n.text("删除", "Delete"), role: .destructive) { run { try await PersonalLexiconStore.shared.change(removing: item) } }
+                            Button(L10n.text("删除", "Delete"), role: .destructive) {
+                                run { try await PersonalLexiconStore.shared.change(removing: item) }
+                            }
                         }
                 }
-                if matches.dropFirst(100).first != nil { Text(L10n.text("请搜索以查看其他词条。", "Search to find more entries.")).foregroundStyle(.secondary) }
-            } header: { Text(L10n.text("个人词库（\(entries.count)）", "Personal Dictionary (\(entries.count))")) }
-              footer: {
+                if matches.dropFirst(100).first != nil {
+                    Text(L10n.text("请搜索以查看其他词条。", "Search to find more entries.")).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text(L10n.text("个人词库（\(entries.count)）", "Personal Dictionary (\(entries.count))"))
+            } footer: {
                 Text(L10n.text(
                     "内置全拼、小鹤双拼和自然码双拼按输入的实际编码匹配，九宫格自动映射相同字母的数字键。切回 YaH 键盘后生效。",
                     "The built-in Pinyin, Xiaohe Double Pinyin, and Ziranma Double Pinyin schemes match the letter codes you type. The 9-key layout maps those letters to their number keys. Switch back to the YaH keyboard to use your changes."
                 ))
-              }
+            }
         }
         .disabled(busy)
         .navigationTitle(L10n.text("个人词库", "Personal Dictionary"))
         .searchable(text: $search, prompt: Text(L10n.text("搜索词条或编码", "Search phrases or codes")))
         .task { do { entries = try await PersonalLexiconStore.shared.load() } catch { message = error.localizedDescription } }
         .sheet(isPresented: $editor) {
-            NavigationStack {
-                Form {
-                    TextField(L10n.text("词条", "Phrase"), text: $phrase)
-                    TextField(L10n.text("字母编码", "Letter Code"), text: $code).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    TextField(L10n.text("权重", "Weight"), text: $weight).keyboardType(.numbersAndPunctuation)
-                    if !message.isEmpty { Text(message) }
-                }
-                .navigationTitle(editing == nil ? L10n.text("添加词条", "Add Entry") : L10n.text("编辑词条", "Edit Entry"))
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button(L10n.text("取消", "Cancel")) { editor = false } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(L10n.text("保存", "Save")) { saveEntry() }.disabled(busy || phrase.isEmpty || code.isEmpty)
-                    }
-                }
+            modalForm(
+                title: editing == nil ? L10n.text("添加词条", "Add Entry") : L10n.text("编辑词条", "Edit Entry"),
+                confirmTitle: L10n.text("保存", "Save"),
+                confirmDisabled: busy || phrase.isEmpty || code.isEmpty,
+                onCancel: { editor = false },
+                onConfirm: saveEntry
+            ) {
+                TextField(L10n.text("词条", "Phrase"), text: $phrase)
+                TextField(L10n.text("字母编码", "Letter Code"), text: $code).rawCodeInput()
+                TextField(L10n.text("权重", "Weight"), text: $weight).keyboardType(.numbersAndPunctuation)
+                if !message.isEmpty { Text(message) }
             }
         }
         .sheet(isPresented: presentingImportPreview) {
@@ -294,55 +291,59 @@ private struct PersonalLexiconSettings: View {
         }
     }
 
+    private func modalForm<Content: View>(
+        title: String, confirmTitle: String, cancelDisabled: Bool = false, confirmDisabled: Bool,
+        onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void, @ViewBuilder content: () -> Content
+    ) -> some View {
+        NavigationStack {
+            Form { content() }
+                .navigationTitle(title)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button(L10n.text("取消", "Cancel"), action: onCancel).disabled(cancelDisabled) }
+                    ToolbarItem(placement: .confirmationAction) { Button(confirmTitle, action: onConfirm).disabled(confirmDisabled) }
+                }
+        }
+    }
+
     private func entryRow(_ entry: PersonalLexicon.Entry, oldWeight: Int32? = nil) -> some View {
-        let detail = oldWeight.map {
-            L10n.text("\(entry.code) · 权重 \($0) → \(entry.weight)", "\(entry.code) · Weight \($0) → \(entry.weight)")
-        } ?? L10n.text("\(entry.code) · 权重 \(entry.weight)", "\(entry.code) · Weight \(entry.weight)")
+        let weightText = oldWeight.map { "\($0) → \(entry.weight)" } ?? "\(entry.weight)"
         return VStack(alignment: .leading) {
             Text(entry.phrase).foregroundStyle(.primary)
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            Text(L10n.text("\(entry.code) · 权重 \(weightText)", "\(entry.code) · Weight \(weightText)"))
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     private func previewSheet(_ preview: PersonalLexicon.ImportPreview) -> some View {
-        NavigationStack {
-            Form {
-                Section {
-                    LabeledContent(L10n.text("文件", "File"), value: preview.fileName)
-                    LabeledContent(L10n.text("新增", "Added"), value: "\(preview.addedCount)")
-                    LabeledContent(L10n.text("更新权重", "Weight Updates"), value: "\(preview.updatedCount)")
-                    LabeledContent(L10n.text("无变化", "Unchanged"), value: "\(preview.unchangedCount)")
-                }
-                if preview.isAllUnchanged {
-                    Section { Text(L10n.text("词库已包含这些条目。", "Your dictionary already contains these entries.")) }
-                } else if preview.exceedsLimit {
-                    Section { Text(PersonalLexicon.ImportError.tooLarge.localizedDescription) }
-                }
-                if previewStale && preview.canImport {
-                    Section { Text(L10n.text("词库已发生变化，已更新预览。请再次确认。", "Your dictionary changed, so this preview was refreshed. Please confirm again.")) }
-                }
-                if !preview.sampleChanges.isEmpty {
-                    Section(L10n.text("变化", "Changes")) {
-                        ForEach(preview.sampleChanges, id: \.entry.id) { change in
-                            entryRow(change.entry, oldWeight: change.oldWeight)
-                        }
-                    }
-                }
-                if applying { Section { ProgressView() } }
-                if !previewError.isEmpty { Section { Text(previewError) } }
+        modalForm(
+            title: L10n.text("导入预览", "Import Preview"),
+            confirmTitle: L10n.text("导入", "Import"),
+            cancelDisabled: applying,
+            confirmDisabled: applying || !preview.canImport,
+            onCancel: { importPreview = nil },
+            onConfirm: { confirmImport(preview) }
+        ) {
+            Section {
+                LabeledContent(L10n.text("文件", "File"), value: preview.fileName)
+                LabeledContent(L10n.text("新增", "Added"), value: "\(preview.addedCount)")
+                LabeledContent(L10n.text("更新权重", "Weight Updates"), value: "\(preview.updatedCount)")
+                LabeledContent(L10n.text("无变化", "Unchanged"), value: "\(preview.unchangedCount)")
             }
-            .navigationTitle(L10n.text("导入预览", "Import Preview"))
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.text("取消", "Cancel")) { importPreview = nil }.disabled(applying)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.text("导入", "Import")) { confirmImport(preview) }
-                        .disabled(applying || !preview.canImport)
+            if preview.isAllUnchanged {
+                Section { Text(L10n.text("词库已包含这些条目。", "Your dictionary already contains these entries.")) }
+            } else if preview.exceedsLimit {
+                Section { Text(PersonalLexicon.ImportError.tooLarge.localizedDescription) }
+            }
+            if previewStale && preview.canImport {
+                Section { Text(L10n.text("词库已发生变化，已更新预览。请再次确认。", "Your dictionary changed, so this preview was refreshed. Please confirm again.")) }
+            }
+            if !preview.sampleChanges.isEmpty {
+                Section(L10n.text("变化", "Changes")) {
+                    ForEach(preview.sampleChanges, id: \.entry.id) { entryRow($0.entry, oldWeight: $0.oldWeight) }
                 }
             }
+            if applying { Section { ProgressView() } }
+            if !previewError.isEmpty { Section { Text(previewError) } }
         }
         .interactiveDismissDisabled(applying)
     }
@@ -358,8 +359,7 @@ private struct PersonalLexiconSettings: View {
 
     private func saveEntry() {
         do {
-            let typed = "\(phrase)\t\(code)\t\(weight.isEmpty ? "0" : weight)"
-            let updates = try PersonalLexicon.parse(Data(typed.utf8))
+            let updates = try PersonalLexicon.parse(Data("\(phrase)\t\(code)\t\(weight.isEmpty ? "0" : weight)".utf8))
             let old = editing
             run {
                 let result = try await PersonalLexiconStore.shared.change(removing: old, adding: updates)
