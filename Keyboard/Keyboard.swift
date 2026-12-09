@@ -865,30 +865,53 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        resetTransientInteractionState()
-        closeCandidates()
-        closeSettings()
-        voicePanel.hide()
+        resetTransientDisappearState()
         isKeyboardVisible = false
         visibleSince = nil
+    }
+
+    private func resetTransientDisappearState() {
+        composition.clear()
+        edgeTouches.removeAll()
+        correctionCache.removeAll()
+        contextualRanking?.clear()
+        composition.updateContextualOrder(nil)
+        UIView.performWithoutAnimation {
+            spelling.text = nil
+            spelling.isHidden = true
+            hideUnusedCandidateButtons(from: 0)
+            candidateScroll.setContentOffset(.zero, animated: false)
+            closeCandidates()
+            closeSettings()
+            voicePanel.hide()
+            updateCandidateToggle()
+            updateSettingsToggle()
+            resetTransientInteractionState()
+        }
     }
 
     private func resetTransientInteractionState() {
         keyPreview.dismiss()
         stopBackspaceRepeat()
-        clearButtonHighlights(in: view)
+        UIView.performWithoutAnimation {
+            view.layer.removeAllAnimations()
+            clearButtonHighlights(in: view)
+            view.layoutIfNeeded()
+        }
+        CATransaction.flush()
     }
 
     private func clearButtonHighlights(in root: UIView) {
         for subview in root.subviews {
+            subview.layer.removeAllAnimations()
             if let button = subview as? UIButton {
                 if button.isTracking {
                     button.cancelTracking(with: nil)
                 }
-                if button.isHighlighted {
-                    button.isHighlighted = false
-                    button.updateConfiguration()
-                }
+                button.isHighlighted = false
+                button.setNeedsUpdateConfiguration()
+                button.updateConfiguration()
+                button.layer.sublayers?.forEach { $0.removeAllAnimations() }
             }
             if !subview.subviews.isEmpty {
                 clearButtonHighlights(in: subview)
@@ -905,14 +928,10 @@ final class KeyboardController: UIInputViewController {
         }
         isKeyboardVisible = false
         visibleSince = nil
-        contextualRanking?.clear()
-        composition.updateContextualOrder(nil)
-        closeCandidates()
-        closeSettings()
         voiceLaunchCheck?.cancel()
         voiceLaunchCheck = nil
         voiceRefresh.stop()
-        voicePanel.hide()
+        resetTransientDisappearState()
     }
 
     override func didReceiveMemoryWarning() {
