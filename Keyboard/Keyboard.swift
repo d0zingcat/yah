@@ -66,21 +66,16 @@ final class KeyboardController: UIInputViewController {
                           onRejected: { [weak self] in self?.showLaunchFallback() })
     }
 
-    private static let micImage = UIImage(systemName: "mic", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
-    private static let micFillImage = UIImage(systemName: "mic.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17))
-
-    private func voiceMicImage() -> UIImage? {
-        isVoiceStandbyReady ? Self.micFillImage : Self.micImage
-    }
+    private static let micImage = symbol("mic", size: 17)
+    private static let micFillImage = symbol("mic.fill", size: 17)
+    private func voiceMicImage() -> UIImage? { isVoiceStandbyReady ? Self.micFillImage : Self.micImage }
 
     private func updateVoiceStandbyIndicator(ready: Bool) {
         guard isVoiceStandbyReady != ready else { return }
         isVoiceStandbyReady = ready
         voiceLink.rootView = makeVoiceLink()
         spaceMicKey?.configuration?.image = voiceMicImage()
-        if !settingsPanel.isHidden {
-            refreshSettingsPanel()
-        }
+        if !settingsPanel.isHidden { refreshSettingsPanel() }
     }
 
     @discardableResult
@@ -109,15 +104,15 @@ final class KeyboardController: UIInputViewController {
 
     deinit {
         backspaceTimer?.invalidate()
-        if isDiagnosticsActive {
-            CrashDiagnostics.markInactive()
-            isDiagnosticsActive = false
-        }
+        if isDiagnosticsActive { CrashDiagnostics.markInactive(); isDiagnosticsActive = false }
+    }
+
+    private func setVoiceMessage(_ message: @autoclosure @escaping () -> String, in document: UUID?, duration: TimeInterval = 16) {
+        voiceMessage = (message, document, Date().addingTimeInterval(duration))
     }
 
     private func startStandbyDictation(in standby: VoiceHandoff.Standby, document source: UUID, refreshUI: Bool = true) -> Bool {
         guard endingStandby?.id != standby.id else { return false }
-        let now = Date()
         do {
             // The shared command writer returns the same ID while one request is alive.
             let recording: UUID
@@ -133,7 +128,7 @@ final class KeyboardController: UIInputViewController {
                 return false
             }
             voiceLaunchCheck?.cancel()
-            startingVoice = (recording, source, now.addingTimeInterval(VoiceHandoff.startRequestLifetime))
+            startingVoice = (recording, source, Date().addingTimeInterval(VoiceHandoff.startRequestLifetime))
             waitingForVoice = (recording, source)
             resultWaitBegan = nil
             if refreshUI { updateVoiceHandoff() }
@@ -145,7 +140,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func reportVoice(_ message: @autoclosure @escaping () -> String, in document: UUID?) {
-        voiceMessage = (message, document, Date().addingTimeInterval(16))
+        setVoiceMessage(message(), in: document)
         if document == nil || document == currentDocumentID {
             UIAccessibility.post(notification: .announcement, argument: message())
         }
@@ -192,8 +187,7 @@ final class KeyboardController: UIInputViewController {
                 .appendingPathComponent(VoiceHandoff.keyboardTicket()?.uuidString ?? "setup")
         }
         if let standby {
-            let age = String(format: "%.2f", Date().timeIntervalSince(standby.updated))
-            VoiceDebugLog.info("KB", "mic tap -> standby active (hbAge=\(age)s), requesting start")
+            VoiceDebugLog.info("KB", "mic tap -> standby active (hbAge=\(String(format: "%.2f", Date().timeIntervalSince(standby.updated)))s), requesting start")
             if startStandbyDictation(in: standby, document: document),
                let armed = VoiceHandoff.pendingArmedStart(for: standby),
                VoiceHandoff.consumeArmedStart(armed.launchID, in: standby) != nil {
@@ -217,37 +211,37 @@ final class KeyboardController: UIInputViewController {
         let base = URL(string: "\(VoiceHandoff.urlScheme)://standby/")!
             .appendingPathComponent(launchID.uuidString)
             .appendingPathComponent(VoiceHandoff.keyboardTicket()?.uuidString ?? "setup")
-        guard let host = hostBundleIDHint(), var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            return base
-        }
+        guard let host = hostBundleIDHint(), var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return base }
         components.queryItems = [URLQueryItem(name: "host", value: host)]
         return components.url ?? base
+    }
+
+    private static var arbiterClass: NSObject.Type? { NSClassFromString("YahArbiterHostCache") as? NSObject.Type }
+
+    @discardableResult
+    private static func callArbiter(_ selector: String, with arg: Any? = nil) -> AnyObject? {
+        guard let cls = arbiterClass else { return nil }
+        let sel = NSSelectorFromString(selector)
+        guard cls.responds(to: sel) else { return nil }
+        return (arg.map { cls.perform(sel, with: $0) } ?? cls.perform(sel))?.takeUnretainedValue()
     }
 
     /// Best-effort read of the host app's bundle ID. Uses `_hostBundleID` on iOS <= 26.3 and
     /// the `+load` arbiter `PID -> Bundle ID` cache on iOS 26.4+. Absent, null, or YaH-owned values are nil.
     private func hostBundleIDHint() -> String? {
-        let key = "_hostBundleID"
-        if let parent, parent.responds(to: NSSelectorFromString(key)),
-           let id = parent.value(forKey: key) as? String,
+        if let parent, parent.responds(to: NSSelectorFromString("_hostBundleID")),
+           let id = parent.value(forKey: "_hostBundleID") as? String,
            !id.isEmpty, id != "<null>", !VoiceHandoff.ownsBundleIdentifier(id) {
             return id
         }
-        if let parent, let pid = (parent.value(forKey: "_hostPID") as? NSNumber)?.int32Value, pid > 0 {
-            if let cls = NSClassFromString("YahArbiterHostCache") as? NSObject.Type {
-                let lookupSel = NSSelectorFromString("bundleIDForPID:")
-                let summarySel = NSSelectorFromString("debugSummary")
-                let summary = cls.responds(to: summarySel)
-                    ? (cls.perform(summarySel)?.takeUnretainedValue() as? String ?? "nil")
-                    : "no_summary"
-                if cls.responds(to: lookupSel),
-                   let cached = cls.perform(lookupSel, with: NSNumber(value: pid))?.takeUnretainedValue() as? String,
-                   !cached.isEmpty, !VoiceHandoff.ownsBundleIdentifier(cached) {
-                    VoiceDebugLog.info("KB", "arbiter hit hostPID=\(pid) bundle=\(cached) (\(summary))")
-                    return cached
-                }
-                VoiceDebugLog.info("KB", "arbiter miss hostPID=\(pid) (\(summary))")
+        if let parent, let pid = (parent.value(forKey: "_hostPID") as? NSNumber)?.int32Value, pid > 0, Self.arbiterClass != nil {
+            let summary = (Self.callArbiter("debugSummary") as? String) ?? "no_summary"
+            if let cached = Self.callArbiter("bundleIDForPID:", with: NSNumber(value: pid)) as? String,
+               !cached.isEmpty, !VoiceHandoff.ownsBundleIdentifier(cached) {
+                VoiceDebugLog.info("KB", "arbiter hit hostPID=\(pid) bundle=\(cached) (\(summary))")
+                return cached
             }
+            VoiceDebugLog.info("KB", "arbiter miss hostPID=\(pid) (\(summary))")
         }
         return nil
     }
@@ -335,10 +329,13 @@ final class KeyboardController: UIInputViewController {
         updateSettingsToggle()
     }
 
-    private static let settingsOpenImage = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
-    private static let settingsClosedImage = UIImage(systemName: "square.grid.2x2", withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
-    private static let candidatesClosedImage = UIImage(systemName: "chevron.down", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
-    private static let candidatesOpenImage = UIImage(systemName: "chevron.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+    private static func symbol(_ name: String, size: CGFloat, weight: UIImage.SymbolWeight = .regular) -> UIImage? {
+        UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
+    }
+    private static let settingsOpenImage = symbol("chevron.down", size: 16, weight: .medium)
+    private static let settingsClosedImage = symbol("square.grid.2x2", size: 16, weight: .medium)
+    private static let candidatesClosedImage = symbol("chevron.down", size: 14, weight: .semibold)
+    private static let candidatesOpenImage = symbol("chevron.up", size: 14, weight: .semibold)
 
     private func updateSettingsToggle() {
         settingsButton.isHidden = !composition.spelling.isEmpty
@@ -377,7 +374,6 @@ final class KeyboardController: UIInputViewController {
             }
         }
     }
-    private static let appGroupSuite = "group.local.yah.voice"
     private static let sharedDefaults = L10n.sharedDefaults
     private static let pinyinTypoCorrectionKey = "pinyinTypoCorrection"
     private var activeRimeSchemaID: String?
@@ -390,10 +386,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func effectiveRimeSchemaID(for scheme: Scheme) -> String {
-        if scheme == .full, isPinyinTypoCorrectionEnabled {
-            return "yah_pinyin_correction"
-        }
-        return scheme.rawValue
+        scheme == .full && isPinyinTypoCorrectionEnabled ? "yah_pinyin_correction" : scheme.rawValue
     }
     private var schemeTitle: String {
         communityLibrary?.schemes.first(where: { $0.id == communityID })?.name ?? scheme.title
@@ -404,7 +397,6 @@ final class KeyboardController: UIInputViewController {
     }
     private enum KeyPage {
         case letters, numbers, symbols
-
         var keyTitle: String {
             switch self {
             case .letters: return "ABC"
@@ -418,10 +410,7 @@ final class KeyboardController: UIInputViewController {
     private var nineKeys: Bool { communityID == nil && scheme == .nine && !english && page == .letters && !secureEntry }
     private let groups = ["ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"]
     private var english = false {
-        didSet {
-            englishShiftOverride = nil
-            englishTyping.clear()
-        }
+        didSet { englishShiftOverride = nil; englishTyping.clear() }
     }
     private let englishTyping = EnglishTyping()
     private var englishShiftOverride: Bool?
@@ -432,9 +421,7 @@ final class KeyboardController: UIInputViewController {
     private var chineseLetterKeys: [(letter: Character, key: UIButton)] = []
     private var candidateButtonPool: [CandidateStripButton] = []
     private struct FontCacheKey: Hashable {
-        let style: KeyStyle
-        let fontLevel: KeyboardAppearance.Level
-        let sizeCategory: UIContentSizeCategory
+        let style: KeyStyle; let fontLevel: KeyboardAppearance.Level; let sizeCategory: UIContentSizeCategory
     }
     private var cachedKeyFonts: [FontCacheKey: UIFont] = [:]
     private var page: KeyPage = .letters
@@ -451,153 +438,107 @@ final class KeyboardController: UIInputViewController {
         VoiceDelivery.prune()
         if UserDefaults.standard.bool(forKey: Self.contextPreference) { enableContextualRanking() }
         let sharedScheme = Self.sharedDefaults?.string(forKey: "scheme")
-        let initialScheme = (sharedScheme ?? UserDefaults.standard.string(forKey: "scheme"))
-            .flatMap(Scheme.init(rawValue:)) ?? .full
+        let initialScheme = (sharedScheme ?? UserDefaults.standard.string(forKey: "scheme")).flatMap(Scheme.init(rawValue:)) ?? .full
         let initialSchemaID = effectiveRimeSchemaID(for: initialScheme)
         if composition.useSchema(initialSchemaID) {
-            scheme = initialScheme
-            activeRimeSchemaID = initialSchemaID
+            scheme = initialScheme; activeRimeSchemaID = initialSchemaID
         } else {
             activeRimeSchemaID = Scheme.full.rawValue
         }
         VoiceDebugLog.info("KB", "viewDidLoad scheme=\(scheme.rawValue) activeSchema=\(activeRimeSchemaID ?? "nil") fullAccess=\(hasFullAccess)")
         composition.setOutputForm(outputForm)
         view.backgroundColor = Self.background
-        let stack = UIStackView()
-        stack.axis = .vertical
-        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        let stack = UIStackView(axis: .vertical)
         view.addSubview(stack)
-        let guide = view.safeAreaLayoutGuide
-        let preferredHeight = view.heightAnchor.constraint(equalToConstant: preferredKeyboardHeight)
-        keyboardHeight = preferredHeight
+        stack.pin(to: view.safeAreaLayoutGuide, insets: UIEdgeInsets(top: 0, left: 2, bottom: 2, right: 2))
+        keyboardHeight = view.constrainHeight(preferredKeyboardHeight, priority: .defaultHigh)
         candidatePanel.wordFont = keyFont(.candidate)
-        preferredHeight.priority = .defaultHigh
-        NSLayoutConstraint.activate([preferredHeight,
-            stack.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 2),
-            stack.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -2),
-            stack.topAnchor.constraint(equalTo: guide.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: guide.bottomAnchor, constant: -2)])
 
         spelling.font = .preferredFont(forTextStyle: .caption1)
         spelling.adjustsFontForContentSizeCategory = true
         spelling.textColor = .secondaryLabel
         spelling.lineBreakMode = .byTruncatingHead
         spelling.setContentHuggingPriority(.required, for: .vertical)
-        let header = UIStackView(arrangedSubviews: [spelling])
+
+        let header = UIStackView(axis: .vertical, margins: UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 2), arranged: [spelling])
         candidateHeader = header
-        header.axis = .vertical
-        header.isLayoutMarginsRelativeArrangement = true
-        header.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 2)
-        header.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
-        header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        header.hug(UILayoutPriority(1), compress: .defaultLow)
+
         let scroll = candidateScroll
         // The toolbar is a single opaque keyboard row. System scroll-edge glass can obscure
         // the candidate glyphs on iOS 26 even when the content fits on one line.
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.backgroundColor = Self.background
         scroll.clipsToBounds = true
-        scroll.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
-        scroll.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        scroll.hug(UILayoutPriority(1), compress: .defaultLow)
         if #available(iOS 26.0, *) {
-            scroll.topEdgeEffect.isHidden = true
-            scroll.bottomEdgeEffect.isHidden = true
-            scroll.leftEdgeEffect.isHidden = true
-            scroll.rightEdgeEffect.isHidden = true
+            scroll.topEdgeEffect.isHidden = true; scroll.bottomEdgeEffect.isHidden = true
+            scroll.leftEdgeEffect.isHidden = true; scroll.rightEdgeEffect.isHidden = true
         }
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = false
-        let candidateRow = UIStackView(arrangedSubviews: [scroll, expandCandidates])
-        candidateRow.spacing = 4
-        header.addArrangedSubview(candidateRow)
+        header.addArrangedSubview(UIStackView(spacing: 4, arranged: [scroll, expandCandidates]))
+
         suggestions.spacing = 4
-        suggestions.axis = .horizontal
-        suggestions.alignment = .fill
-        suggestions.distribution = .fill
         // The strip must size to its buttons and scroll, never stretch or compress to the frame.
-        suggestions.setContentHuggingPriority(.required, for: .horizontal)
-        suggestions.setContentCompressionResistancePriority(.required, for: .horizontal)
-        scroll.addSubview(suggestions)
-        suggestions.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            suggestions.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
-            suggestions.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
-            suggestions.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
-            suggestions.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
-            suggestions.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor)])
+        suggestions.hug(.required)
+        scroll.embedScrollContent(suggestions, axis: .horizontal)
+
         addChild(voiceLink)
         voiceLink.view.backgroundColor = .clear
-        voiceLink.view.setContentHuggingPriority(.required, for: .horizontal)
-        voiceLink.view.setContentCompressionResistancePriority(.required, for: .horizontal)
+        voiceLink.view.hug(.required)
         voiceLink.sizingOptions = .intrinsicContentSize
-        insertVoice.setContentHuggingPriority(.required, for: .horizontal)
-        insertVoice.setContentCompressionResistancePriority(.required, for: .horizontal)
+        insertVoice.hug(.required)
         insertVoice.addAction(UIAction { [weak self] _ in
             if let item = VoiceHandoff.pending() { self?.insertPendingVoice(item) }
         }, for: .touchUpInside)
-        settingsButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        settingsButton.setContentHuggingPriority(.required, for: .horizontal)
-        settingsButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        settingsButton.constrainWidth(36)
+        settingsButton.hug(.required)
         settingsButton.accessibilityIdentifier = "keyboard-settings-toggle"
         settingsButton.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             if settingsPanel.isHidden {
-                closeCandidates()
-                rows.isHidden = true
-                settingsPanel.isHidden = false
-                settingsPanel.resetToRoot()
-                refreshSettingsPanel()
-                updateSettingsToggle()
-            } else {
-                closeSettings()
-            }
+                closeCandidates(); rows.isHidden = true; settingsPanel.isHidden = false
+                settingsPanel.resetToRoot(); refreshSettingsPanel(); updateSettingsToggle()
+            } else { closeSettings() }
         }, for: .touchUpInside)
-        let expandWidth = expandCandidates.widthAnchor.constraint(equalToConstant: 34)
-        expandWidth.priority = UILayoutPriority(999)
-        expandWidth.isActive = true
-        expandCandidates.setContentHuggingPriority(.required, for: .horizontal)
-        expandCandidates.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        expandCandidates.constrainWidth(34, priority: UILayoutPriority(999))
+        expandCandidates.hug(.required)
         expandCandidates.addAction(UIAction { [weak self] _ in
             guard let self else { return }
             if candidatePanel.isHidden {
-                closeSettings()
-                rows.isHidden = true
-                candidatePanel.show()
-                updateCandidateToggle()
+                closeSettings(); rows.isHidden = true; candidatePanel.show(); updateCandidateToggle()
             } else { closeCandidates() }
         }, for: .touchUpInside)
+
         quickPunctuation.distribution = .fillEqually
         quickPunctuation.isHidden = true
-        let toolbar = UIStackView(arrangedSubviews: [settingsButton, header, quickPunctuation, insertVoice, voiceLink.view])
-        toolbar.spacing = 4
-        toolbar.isLayoutMarginsRelativeArrangement = true
-        toolbar.layoutMargins = UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4)
+        let toolbar = UIStackView(spacing: 4, margins: UIEdgeInsets(top: 0, left: 4, bottom: 0, right: 4),
+                                  arranged: [settingsButton, header, quickPunctuation, insertVoice, voiceLink.view])
         voiceLink.didMove(toParent: self)
         mainToolbar = toolbar
-        let toolbarHeight = toolbar.heightAnchor.constraint(equalToConstant: preferredToolbarHeight)
-        toolbarHeight.priority = UILayoutPriority(999)
-        self.toolbarHeight = toolbarHeight
-        toolbarHeight.isActive = true
+        toolbarHeight = toolbar.constrainHeight(preferredToolbarHeight, priority: UILayoutPriority(999))
         stack.addArrangedSubview(toolbar)
+
         voiceStatus.font = .preferredFont(forTextStyle: .caption1)
         voiceStatus.adjustsFontForContentSizeCategory = true
         voiceStatus.textColor = .secondaryLabel
         voiceStatus.numberOfLines = 2
         voiceStatus.isHidden = true
         voiceStatus.accessibilityIdentifier = "voice-request-status"
-        var retryConfig = UIButton.Configuration.tinted()
-        retryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-            var title = attributes
-            title.font = .systemFont(ofSize: 13, weight: .semibold)
-            return title
-        }
+
+        var retryConfig = UIButton.Configuration.tinted().withFont(.systemFont(ofSize: 13, weight: .semibold))
         retryConfig.cornerStyle = .small
         retryConfig.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
         voiceRetry.configuration = retryConfig
         voiceRetry.accessibilityIdentifier = "voice-retry"
         voiceRetry.isHidden = true
-        voiceRetry.setContentHuggingPriority(.required, for: .horizontal)
-        voiceRetry.setContentCompressionResistancePriority(.required, for: .horizontal)
+        voiceRetry.hug(.required)
         voiceRetry.addAction(UIAction { [weak self] _ in self?.openVoice(retrying: true) }, for: .touchUpInside)
+
         voiceStatusRow.axis = .horizontal
         voiceStatusRow.spacing = 8
         voiceStatusRow.alignment = .center
@@ -607,21 +548,15 @@ final class KeyboardController: UIInputViewController {
         voiceStatusRow.addArrangedSubview(voiceStatus)
         voiceStatusRow.addArrangedSubview(voiceRetry)
         stack.addArrangedSubview(voiceStatusRow)
-        let statusHeight = voiceStatusRow.heightAnchor.constraint(equalToConstant: 36)
-        statusHeight.priority = UILayoutPriority(999)
-        statusHeight.isActive = true
-        voiceStatusHeightConstraint = statusHeight
+        voiceStatusHeightConstraint = voiceStatusRow.constrainHeight(36, priority: UILayoutPriority(999))
 
         voicePanel.hide()
         voicePanel.onCancel = { [weak self] in self?.cancelActiveVoice() }
-        voicePanel.onStop = { [weak self] in self?.stopActiveVoice() }
-        voicePanel.onEndStandby = { [weak self] in self?.endStandby() }
         voicePanel.onPanelTap = { [weak self] in self?.stopActiveVoice() }
-        voicePanel.onPrimaryAction = { [weak self] in self?.stopActiveVoice() }
         stack.addArrangedSubview(voicePanel)
 
         settingsPanel.isHidden = true
-        settingsPanel.onAction = { [weak self] action in self?.handleSettingsAction(action) }
+        settingsPanel.onAction = { [weak self] in self?.handleSettingsAction($0) }
         stack.addArrangedSubview(settingsPanel)
 
         rows.axis = .vertical
@@ -702,37 +637,26 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func updateVoiceHandoff() {
-        let now = Date()
-        let document = currentDocumentID
+        let now = Date(), document = currentDocumentID
         if let launch = standbyLaunch {
-            if let failure = VoiceHandoff.failure(for: launch.id),
-               let document = VoiceDelivery.armedOrigin(for: launch.id)?.document {
-                voiceLaunchCheck?.cancel()
-                standbyLaunch = nil
-                singleSource = nil
+            if let failure = VoiceHandoff.failure(for: launch.id), let doc = VoiceDelivery.armedOrigin(for: launch.id)?.document {
+                voiceLaunchCheck?.cancel(); standbyLaunch = nil; singleSource = nil
                 VoiceDelivery.clearArmedOrigin(launch.id)
-                voiceMessage = ({ failure }, document, now.addingTimeInterval(16))
+                setVoiceMessage(failure, in: doc)
             } else if launch.expires <= now {
-                VoiceDelivery.clearArmedOrigin(launch.id)
-                standbyLaunch = nil
+                VoiceDelivery.clearArmedOrigin(launch.id); standbyLaunch = nil
             }
         }
-        let session = VoiceHandoff.activeRecording()
-        let pending = VoiceHandoff.pending()
+        let session = VoiceHandoff.activeRecording(), pending = VoiceHandoff.pending()
         let standby = hasFullAccess ? VoiceHandoff.standby() : nil
 
         let cancelledSession = session.map { VoiceDelivery.wasCancelled($0.id) } ?? false
-        if let session, cancelledSession, !session.transcribing {
-            _ = notify_post(session.cancelSignal)
-        }
+        if let session, cancelledSession, !session.transcribing { _ = notify_post(session.cancelSignal) }
         let visibleSession = cancelledSession ? nil : session
 
         if let auto = autoStartedVoice {
-            let stillActive = visibleSession?.id == auto.recording
-                || startingVoice?.recording == auto.recording
-                || waitingForVoice?.recording == auto.recording
-            if !stillActive || now.timeIntervalSince(auto.startedAt) > 5
-                || VoiceHandoff.failure(for: auto.recording) != nil {
+            let stillActive = [visibleSession?.id, startingVoice?.recording, waitingForVoice?.recording].contains(auto.recording)
+            if !stillActive || now.timeIntervalSince(auto.startedAt) > 5 || VoiceHandoff.failure(for: auto.recording) != nil {
                 autoStartedVoice = nil
             } else if let document {
                 let needsRebind = (startingVoice?.recording == auto.recording && startingVoice?.document != document)
@@ -740,12 +664,8 @@ final class KeyboardController: UIInputViewController {
                     || (waitingForVoice?.recording == auto.recording && waitingForVoice?.document != document)
                 if needsRebind {
                     _ = VoiceDelivery.rebind(auto.recording, to: document)
-                    if let starting = startingVoice, starting.recording == auto.recording {
-                        startingVoice = (auto.recording, document, starting.expires)
-                    }
-                    if let waiting = waitingForVoice, waiting.recording == auto.recording {
-                        waitingForVoice = (auto.recording, document)
-                    }
+                    if let s = startingVoice, s.recording == auto.recording { startingVoice = (auto.recording, document, s.expires) }
+                    if let w = waitingForVoice, w.recording == auto.recording { waitingForVoice = (auto.recording, document) }
                 }
             }
         }
@@ -755,17 +675,14 @@ final class KeyboardController: UIInputViewController {
                 retryingVoice = nil
             } else if retry.until <= now {
                 retryingVoice = nil
-                let failure = VoiceHandoff.failure(for: retry.recording)
-                voiceMessage = ({
-                    failure ?? L10n.text("YaH 未确认本机重试，请再点一次。", "YaH hasn’t confirmed the on-device retry. Tap again.")
-                }, retry.document, now.addingTimeInterval(16))
+                setVoiceMessage(VoiceHandoff.failure(for: retry.recording)
+                    ?? L10n.text("YaH 未确认本机重试，请再点一次。", "YaH hasn’t confirmed the on-device retry. Tap again."), in: retry.document)
             }
         }
         if visibleSession == nil, retryingVoice == nil, startingVoice == nil, waitingForVoice == nil,
            let standby, let request = VoiceHandoff.pendingStart(in: standby), let document,
-           !VoiceDelivery.wasCancelled(request),
-           VoiceDelivery.origin(for: request) == document, VoiceHandoff.failure(for: request) == nil,
-           pending?.recordingID != request {
+           !VoiceDelivery.wasCancelled(request), VoiceDelivery.origin(for: request) == document,
+           VoiceHandoff.failure(for: request) == nil, pending?.recordingID != request {
             startingVoice = (request, document, now.addingTimeInterval(VoiceHandoff.startRequestLifetime))
             waitingForVoice = (request, document)
         }
@@ -779,67 +696,57 @@ final class KeyboardController: UIInputViewController {
             }
             if startingVoice?.recording == session.id { startingVoice = nil }
             if let origin = VoiceDelivery.origin(for: session.id) { waitingForVoice = (session.id, origin) }
-            resultWaitBegan = nil
-            voiceLaunchCheck?.cancel()
+            resultWaitBegan = nil; voiceLaunchCheck?.cancel()
         } else if let starting = startingVoice {
             if pending?.recordingID == starting.recording { startingVoice = nil }
             else if let failure = VoiceHandoff.failure(for: starting.recording) {
-                startingVoice = nil
-                waitingForVoice = nil
-                voiceMessage = ({ failure }, starting.document, now.addingTimeInterval(16))
+                startingVoice = nil; waitingForVoice = nil
+                setVoiceMessage(failure, in: starting.document)
             } else if starting.expires <= now || standby.flatMap({ VoiceHandoff.pendingStart(in: $0) }) != starting.recording {
-                startingVoice = nil
-                waitingForVoice = nil
-                voiceMessage = ({ L10n.text("YaH 未确认启动，请再点麦克风重试。", "YaH hasn’t confirmed recording. Tap the microphone again.") }, starting.document, now.addingTimeInterval(16))
+                startingVoice = nil; waitingForVoice = nil
+                setVoiceMessage(L10n.text("YaH 未确认启动，请再点麦克风重试。", "YaH hasn’t confirmed recording. Tap the microphone again."), in: starting.document)
             }
         } else if let waiting = waitingForVoice, pending?.recordingID != waiting.recording {
             if let failure = VoiceHandoff.failure(for: waiting.recording) {
-                voiceMessage = ({ failure }, waiting.document, now.addingTimeInterval(16))
-                waitingForVoice = nil
-                resultWaitBegan = nil
+                setVoiceMessage(failure, in: waiting.document)
+                waitingForVoice = nil; resultWaitBegan = nil
             } else {
                 if resultWaitBegan == nil { resultWaitBegan = now }
                 if let began = resultWaitBegan, now.timeIntervalSince(began) > 45 {
-                    voiceMessage = ({ L10n.text("转写尚未送达，可打开 YaH 查看。", "The transcript hasn’t arrived. Open YaH to check.") }, waiting.document, now.addingTimeInterval(16))
-                    waitingForVoice = nil
-                    resultWaitBegan = nil
+                    setVoiceMessage(L10n.text("转写尚未送达，可打开 YaH 查看。", "The transcript hasn’t arrived. Open YaH to check."), in: waiting.document)
+                    waitingForVoice = nil; resultWaitBegan = nil
                 }
             }
         }
         if let ending = endingStandby {
             if standby?.id != ending.id {
                 endingStandby = nil
-                voiceMessage = ({ L10n.text("连续听写已结束。", "Continuous dictation has ended.") }, ending.document, now.addingTimeInterval(3))
+                setVoiceMessage(L10n.text("连续听写已结束。", "Continuous dictation has ended."), in: ending.document, duration: 3)
             } else if ending.until <= now {
                 endingStandby = nil
-                voiceMessage = ({ L10n.text("YaH 未确认结束，请在方案菜单重试。", "YaH hasn’t confirmed that dictation ended. Try again in Settings.") }, ending.document, now.addingTimeInterval(16))
+                setVoiceMessage(L10n.text("YaH 未确认结束，请在方案菜单重试。", "YaH hasn’t confirmed that dictation ended. Try again in Settings."), in: ending.document)
             }
         }
-        if let stopping = stoppingVoice, stopping.recording != visibleSession?.id || stopping.until <= now {
-            stoppingVoice = nil
-        }
+        if let stopping = stoppingVoice, stopping.recording != visibleSession?.id || stopping.until <= now { stoppingVoice = nil }
         if let message = voiceMessage, message.until <= now { voiceMessage = nil }
 
-        if visibleSession == nil, session == nil, startingVoice == nil, retryingVoice == nil,
-           endingStandby == nil, let standby {
+        if visibleSession == nil, session == nil, startingVoice == nil, retryingVoice == nil, endingStandby == nil, let standby {
             maybeAutoStartArmedVoice(in: standby)
         }
 
-        var status: String?
-        if let ending = endingStandby, ending.document == document { status = L10n.text("正在请求结束连续听写…", "Requesting to end continuous dictation…") }
-        else if let retry = retryingVoice, retry.document == document { status = L10n.text("正在请求本机重试…", "Requesting an on-device retry…") }
-        else if let starting = startingVoice, starting.document == document { status = L10n.text("正在请求 YaH 开始录音…", "Requesting recording in YaH…") }
-        else if let message = voiceMessage, message.document == nil || message.document == document { status = message.text() }
-        else if visibleSession == nil, resultWaitBegan != nil, waitingForVoice?.document == document { status = L10n.text("正在等待转写结果…", "Waiting for the transcript…") }
+        let status: String? =
+            endingStandby?.document == document ? L10n.text("正在请求结束连续听写…", "Requesting to end continuous dictation…") :
+            retryingVoice?.document == document ? L10n.text("正在请求本机重试…", "Requesting an on-device retry…") :
+            startingVoice?.document == document ? L10n.text("正在请求 YaH 开始录音…", "Requesting recording in YaH…") :
+            (voiceMessage.flatMap { $0.document == nil || $0.document == document ? $0.text() : nil }) ??
+            (visibleSession == nil && resultWaitBegan != nil && waitingForVoice?.document == document ? L10n.text("正在等待转写结果…", "Waiting for the transcript…") : nil)
 
         let ownsStarting = startingVoice?.document == document
         let ownsSession = visibleSession.map { VoiceDelivery.origin(for: $0.id) == document } ?? false
         let ownsWaiting = visibleSession == nil && resultWaitBegan != nil && waitingForVoice?.document == document
-        let showVoicePanel = document != nil && textDocumentProxy.isSecureTextEntry != true
-            && (ownsStarting || visibleSession != nil || ownsWaiting)
+        let showVoicePanel = document != nil && textDocumentProxy.isSecureTextEntry != true && (ownsStarting || visibleSession != nil || ownsWaiting)
 
         updateVoiceStandbyIndicator(ready: standby != nil && endingStandby?.id != standby?.id)
-
         voiceStatus.text = status
         voiceStatus.isHidden = status == nil || showVoicePanel
         updateVoiceVisibility()
@@ -847,14 +754,10 @@ final class KeyboardController: UIInputViewController {
             || visibleSession != nil || VoiceHandoff.recovery() == nil
 
         if showVoicePanel {
-            closeCandidates()
-            closeSettings()
-            mainToolbar?.isHidden = true
-            rows.isHidden = true
-            voicePanel.isHidden = false
+            closeCandidates(); closeSettings()
+            mainToolbar?.isHidden = true; rows.isHidden = true; voicePanel.isHidden = false
             if let s = visibleSession {
-                let stopping = stoppingVoice?.recording == s.id
-                let capturing = !s.transcribing && !stopping
+                let capturing = !s.transcribing && stoppingVoice?.recording != s.id
                 let snapshot = capturing ? s.currentPreview : nil
                 let levels = snapshot.flatMap { now.timeIntervalSince($0.updated) < 0.6 ? $0.levels : nil }
                 let listeningTitle = ownsSession ? L10n.text("再次轻触结束", "Tap again to stop") : L10n.text("轻触结束并输入到此处", "Tap to stop and insert here")
@@ -862,25 +765,12 @@ final class KeyboardController: UIInputViewController {
                     title: capturing ? listeningTitle : L10n.text("正在识别…", "Transcribing…"),
                     message: ownsSession ? (snapshot?.text ?? "") : "",
                     levels: levels ?? [],
-                    mode: capturing ? .listening : .finishing,
-                    actionTitle: capturing ? L10n.text("完成", "Done") : nil
+                    mode: capturing ? .listening : .finishing
                 )
             } else if startingVoice != nil {
-                voicePanel.renderDirect(
-                    title: L10n.text("正在准备麦克风…", "Preparing the microphone…"),
-                    message: "",
-                    levels: [],
-                    mode: .starting,
-                    actionTitle: nil
-                )
+                voicePanel.renderDirect(title: L10n.text("正在准备麦克风…", "Preparing the microphone…"), message: "", levels: [], mode: .starting)
             } else {
-                voicePanel.renderDirect(
-                    title: L10n.text("正在识别并上屏…", "Transcribing and inserting…"),
-                    message: "",
-                    levels: [],
-                    mode: .finishing,
-                    actionTitle: nil
-                )
+                voicePanel.renderDirect(title: L10n.text("正在识别并上屏…", "Transcribing and inserting…"), message: "", levels: [], mode: .finishing)
             }
         } else {
             voicePanel.hide()
@@ -891,8 +781,7 @@ final class KeyboardController: UIInputViewController {
         // Preview freshness and in-flight commands need a short fallback. Idle
         // standby uses the slow fallback, with Darwin notifications waking it immediately.
         let needsFastRefresh = session != nil || standbyLaunch != nil || startingVoice != nil
-            || retryingVoice != nil || stoppingVoice != nil || endingStandby != nil
-            || resultWaitBegan != nil
+            || retryingVoice != nil || stoppingVoice != nil || endingStandby != nil || resultWaitBegan != nil
         voiceRefresh.schedule(active: needsFastRefresh, messageExpires: voiceMessage?.until)
 
         // A newer result from another field can replace the shared latest pointer.
@@ -908,10 +797,7 @@ final class KeyboardController: UIInputViewController {
         guard let item = pending, visibleSession?.id != item.recordingID || visibleSession == nil,
               !VoiceDelivery.wasInserted(item.id) else { canInsertVoice = false; return }
         let origin = item.recordingID.flatMap(VoiceDelivery.origin)
-        if let origin, origin == document, viewIfLoaded?.window != nil {
-            insertPendingVoice(item)
-            return
-        }
+        if let origin, origin == document, viewIfLoaded?.window != nil { insertPendingVoice(item); return }
         canInsertVoice = origin == nil && document != nil
     }
 
@@ -924,19 +810,12 @@ final class KeyboardController: UIInputViewController {
         textDocumentProxy.insertText(item.text)
         InputStatisticsStore.record(item.text, as: .voice)
         canInsertVoice = false
-        playKeyFeedback()
-        refresh()
-        updateVoiceHandoff()
+        playKeyFeedback(); refresh(); updateVoiceHandoff()
     }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        if let cls = NSClassFromString("YahArbiterHostCache") as? NSObject.Type {
-            let sel = NSSelectorFromString("activateArbiterCheck")
-            if cls.responds(to: sel) {
-                _ = cls.perform(sel)
-            }
-        }
+        Self.callArbiter("activateArbiterCheck")
         InputStatisticsStore.setSharedSyncEnabled(true)
         InputStatisticsStore.syncPendingToShared()
         CrashDiagnostics.markActive()
@@ -960,17 +839,12 @@ final class KeyboardController: UIInputViewController {
             UserDefaults.standard.set(sharedRevision, forKey: "keyboardSharedSchemeRevision")
         }
         restoreCommunityScheme()
-        if communityID == nil {
-            let desiredSchema = effectiveRimeSchemaID(for: scheme)
-            if activeRimeSchemaID != desiredSchema {
-                _ = switchToBuiltInScheme(scheme)
-            }
+        if communityID == nil, activeRimeSchemaID != effectiveRimeSchemaID(for: scheme) {
+            _ = switchToBuiltInScheme(scheme)
         }
         let previousSpelling = composition.spelling
         if YahRimeSession.refreshPersonalLexicon() {
-            correctionCache.removeAll()
-            edgeTouches.removeAll()
-            composition.clear()
+            correctionCache.removeAll(); edgeTouches.removeAll(); composition.clear()
             // Reloading stabledb recreates the Rime sessions. Restore pending keystrokes
             // when the keyboard is returning to the same input field.
             if !secureEntry, let document, document == currentDocumentID {
@@ -1162,73 +1036,52 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func navigationKeys() -> UIStackView {
-        let keys = UIStackView()
-        keys.distribution = .fillEqually
-        for (title, description, offset) in [("←", L10n.text("光标左移", "Move Cursor Left"), -1), ("Tab", L10n.text("制表符", "Tab"), 0), ("→", L10n.text("光标右移", "Move Cursor Right"), 1)] {
-            let cap = button(title, style: .control) { keyboard in
-                keyboard.finishComposition()
-                if offset == 0 { keyboard.commitTypedText("\t") }
-                else { keyboard.adjustCaret(by: offset) }
+        let items = [("←", L10n.text("光标左移", "Move Cursor Left"), -1), ("Tab", L10n.text("制表符", "Tab"), 0), ("→", L10n.text("光标右移", "Move Cursor Right"), 1)]
+        return UIStackView(distribution: .fillEqually, arranged: items.map { title, desc, offset in
+            let cap = button(title, style: .control) {
+                $0.finishComposition()
+                if offset == 0 { $0.commitTypedText("\t") } else { $0.adjustCaret(by: offset) }
             }
-            cap.accessibilityLabel = description
-            keys.addArrangedSubview(cap)
-        }
-        return keys
+            cap.accessibilityLabel = desc
+            return cap
+        })
     }
 
     private func wideNineRow(_ index: Int, letters: UIStackView) -> UIStackView {
-        let digits = ["123", "456", "789", ".0="][index]
-        let symbols = ["+-", "×÷", "，。", "（）"][index]
-        let numbers = UIStackView()
-        let operators = UIStackView()
-        for (group, text) in [(numbers, digits), (operators, symbols)] {
-            group.distribution = .fillEqually
-            for value in text {
-                let cap = button(String(value), style: group === numbers ? .letter : .control) { keyboard in
-                    keyboard.finishComposition()
-                    keyboard.commitTypedText(String(value))
-                }
+        let digits = ["123", "456", "789", ".0="][index], symbols = ["+-", "×÷", "，。", "（）"][index]
+        func makeGroup(_ text: String, style: KeyStyle) -> UIStackView {
+            UIStackView(distribution: .fillEqually, arranged: text.map { value in
+                let cap = button(String(value), style: style) { $0.finishComposition(); $0.commitTypedText(String(value)) }
                 cap.accessibilityLabel = (value.isNumber ? L10n.text("数字 ", "Number ") : L10n.text("符号 ", "Symbol ")) + String(value)
-                group.addArrangedSubview(cap)
-            }
+                return cap
+            })
         }
-        let row = UIStackView(arrangedSubviews: [numbers, operators, letters])
-        row.spacing = 8
+        let numbers = makeGroup(digits, style: .letter), operators = makeGroup(symbols, style: .control)
+        let row = UIStackView(spacing: 8, arranged: [numbers, operators, letters])
         numbers.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.30).isActive = true
         operators.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.20).isActive = true
         return row
     }
 
-    private var isNumericField: Bool {
-        Self.isNumericKeyboard(field ?? .default)
-    }
-
+    private var isNumericField: Bool { Self.isNumericKeyboard(field ?? .default) }
     private static func isNumericKeyboard(_ kind: UIKeyboardType) -> Bool {
         [.numberPad, .decimalPad, .numbersAndPunctuation, .phonePad, .asciiCapableNumberPad].contains(kind)
     }
-
     private var usesASCIIPunctuation: Bool { english || isNumericField }
 
     private func keyLines() -> [String] {
         switch page {
         case .letters: return nineKeys ? ["123", "456", "789"] : ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
-        case .numbers:
-            return usesASCIIPunctuation ? ["1234567890", "-/:~()@'\"_", ".,?!;&"]
-                : ["1234567890", "-/：～（）…@“”", "。，、？！."]
-        case .symbols:
-            return usesASCIIPunctuation ? ["_|\\%+-×÷=:", "[]{}<>#$&*", "`~^@;\""]
-                : ["_—；|%+-×÷=", "【】{}《》#$&·", "「」<>^*"]
+        case .numbers: return usesASCIIPunctuation ? ["1234567890", "-/:~()@'\"_", ".,?!;&"] : ["1234567890", "-/：～（）…@“”", "。，、？！."]
+        case .symbols: return usesASCIIPunctuation ? ["_|\\%+-×÷=:", "[]{}<>#$&*", "`~^@;\""] : ["_—；|%+-×÷=", "【】{}《》#$&·", "「」<>^*"]
         }
     }
 
     private func pageKey(_ target: KeyPage, style: KeyStyle = .control) -> UIButton {
-        let cap = button(target.keyTitle, style: style) {
-            $0.showPage(target)
-        }
+        let cap = button(target.keyTitle, style: style) { $0.showPage(target) }
         switch target {
         case .letters:
-            cap.accessibilityIdentifier = "ABC"
-            cap.configuration?.title = nil
+            cap.accessibilityIdentifier = "ABC"; cap.configuration?.title = nil
             cap.configuration?.image = UIImage(systemName: "arrow.left")
             cap.accessibilityLabel = L10n.text("返回输入键盘", "Back to Typing Keyboard")
         case .numbers:
@@ -1243,9 +1096,7 @@ final class KeyboardController: UIInputViewController {
 
     private func showPage(_ target: KeyPage) {
         if !isEnteringCode { finishComposition() }
-        page = target
-        shifted = false
-        englishShiftOverride = nil
+        page = target; shifted = false; englishShiftOverride = nil
         rebuild()
     }
 
@@ -1265,16 +1116,14 @@ final class KeyboardController: UIInputViewController {
             cap.accessibilityLanguage = L10n.language.rawValue
             cap.accessibilityIdentifier = "quick-punctuation-\(symbol)"
             // These buttons share the available width, like the keys below them.
-            cap.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            cap.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            cap.hug(.defaultLow)
             cap.configuration?.contentInsets = .zero
             quickPunctuation.addArrangedSubview(cap)
         }
         let close = button("") { $0.showPage(.letters) }
         close.configuration?.image = UIImage(systemName: "xmark")
         close.configuration?.contentInsets = .zero
-        close.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        close.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        close.hug(.defaultLow)
         close.accessibilityLabel = L10n.text("关闭数字和符号键盘", "Close Numbers and Symbols")
         close.accessibilityLanguage = L10n.language.rawValue
         close.accessibilityIdentifier = "close-quick-punctuation"
@@ -1282,55 +1131,36 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func rebuild() {
-        keyPreview.cancelTracking()
-        stopBackspaceRepeat()
+        keyPreview.cancelTracking(); stopBackspaceRepeat()
         let layout = keyLayout
         renderedKeyLayout = layout
-        let wideNine = nineKeys && layout == .wide
-        let hasLetters = page == .letters
+        let wideNine = nineKeys && layout == .wide, hasLetters = page == .letters
         letterKeys.removeAll(keepingCapacity: true)
-        englishLetterKeys.removeAll(keepingCapacity: true)
-        englishShiftKey = nil
-        chineseLetterKeys.removeAll(keepingCapacity: true)
-        chineseShiftKey = nil
+        englishLetterKeys.removeAll(keepingCapacity: true); englishShiftKey = nil
+        chineseLetterKeys.removeAll(keepingCapacity: true); chineseShiftKey = nil
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         rebuildQuickPunctuation()
         var lines = keyLines()
-        if hasLetters && !nineKeys && traitCollection.userInterfaceIdiom == .pad && layout == .wide {
-            lines.insert("1234567890", at: 0)
-        }
+        if hasLetters && !nineKeys && traitCollection.userInterfaceIdiom == .pad && layout == .wide { lines.insert("1234567890", at: 0) }
         if let communityID, hasLetters, !english,
            let alphabet = communityLibrary?.schemes.first(where: { $0.id == communityID })?.alphabet {
             var visible = Set(lines.joined())
             // Expose additional codes, including uppercase letters and punctuation, in schema order.
-            let extra = alphabet.filter { $0.isASCII && !$0.isWhitespace && visible.insert($0).inserted }
-            var start = extra.startIndex
-            var extraRows: [String] = []
-            while start < extra.endIndex {
-                let end = extra.index(start, offsetBy: 10, limitedBy: extra.endIndex) ?? extra.endIndex
-                extraRows.append(String(extra[start..<end]))
-                start = end
-            }
-            lines.insert(contentsOf: extraRows, at: 0)
+            let extra = Array(alphabet.filter { $0.isASCII && !$0.isWhitespace && visible.insert($0).inserted })
+            lines.insert(contentsOf: stride(from: 0, to: extra.count, by: 10).map { String(extra[$0..<min($0 + 10, extra.count)]) }, at: 0)
         }
         for (index, line) in lines.enumerated() {
             let row = UIStackView()
-            let keysRow = UIStackView()
-            keysRow.distribution = .fillEqually
+            let keysRow = UIStackView(distribution: .fillEqually)
             keysRow.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
             let last = index == lines.count - 1
-            var leading: UIView?
-            var trailing: UIView?
+            var leading: UIView?, trailing: UIView?
             if last && !hasLetters {
                 leading = pageKey(page == .numbers ? .symbols : .numbers)
             } else if last && !nineKeys {
                 let shift = button("⇧", style: .control) {
-                    if $0.english {
-                        $0.englishShiftOverride = !$0.englishShifted
-                    } else {
-                        $0.shifted.toggle()
-                        $0.refreshChineseShiftState()
-                    }
+                    if $0.english { $0.englishShiftOverride = !$0.englishShifted }
+                    else { $0.shifted.toggle(); $0.refreshChineseShiftState() }
                 }
                 shift.configuration?.title = nil
                 shift.accessibilityLabel = L10n.text("上档", "Shift")
@@ -1348,48 +1178,39 @@ final class KeyboardController: UIInputViewController {
                             if !$0.composition.spelling.isEmpty { $0.composition.append("'") }
                         })
                     } else {
-                        let code = Character(UnicodeScalar(65 + digit - 2)!)
-                        keysRow.addArrangedSubview(letterButton(title: groups[digit - 2], code: code))
+                        keysRow.addArrangedSubview(letterButton(title: groups[digit - 2], code: Character(UnicodeScalar(65 + digit - 2)!)))
                     }
                     continue
                 }
+                let cap: UIButton
                 if english && hasLetters && key.isLetter {
-                    let cap = button(String(key), style: .letter, previewsLetter: true) { keyboard in
+                    cap = button(String(key), style: .letter, previewsLetter: true) { keyboard in
                         let text = keyboard.englishShifted ? String(key).uppercased() : String(key)
                         keyboard.englishShiftOverride = nil
                         keyboard.insertLiteral(text)
                     }
                     englishLetterKeys.append((key, cap))
-                    addFlickSymbol(to: cap, letter: key)
-                    keysRow.addArrangedSubview(cap)
-                    continue
-                }
-                if communityID == nil && !english && !secureEntry && hasLetters && key.isLetter {
-                    let value = shifted ? String(key).uppercased() : String(key)
-                    let cap = letterButton(title: value, code: key)
-                    chineseLetterKeys.append((key, cap))
-                    addFlickSymbol(to: cap, letter: key)
-                    keysRow.addArrangedSubview(cap)
-                    continue
-                }
-                let value = shifted && hasLetters ? String(key).uppercased() : String(key)
-                let cap = button(value, style: .letter, previewsLetter: hasLetters && key.isLetter) { keyboard in
-                    let current = keyboard.shifted && hasLetters ? String(key).uppercased() : String(key)
-                    // Password and other secure fields take every keystroke literally:
-                    // pinyin composition and Rime lookups never run there.
-                    if !keyboard.secureEntry, hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
-                        if let commit = keyboard.composition.appendCommunity(Character(current)) { keyboard.commitTypedText(commit) }
-                    } else if !keyboard.secureEntry, hasLetters && !keyboard.english && key.isLetter {
-                        keyboard.composition.append(key)
-                    } else {
-                        keyboard.insertLiteral(current)
+                } else if communityID == nil && !english && !secureEntry && hasLetters && key.isLetter {
+                    let letter = letterButton(title: shifted ? String(key).uppercased() : String(key), code: key)
+                    chineseLetterKeys.append((key, letter))
+                    cap = letter
+                } else {
+                    let value = shifted && hasLetters ? String(key).uppercased() : String(key)
+                    cap = button(value, style: .letter, previewsLetter: hasLetters && key.isLetter) { keyboard in
+                        let current = keyboard.shifted && hasLetters ? String(key).uppercased() : String(key)
+                        // Password and other secure fields take every keystroke literally:
+                        // pinyin composition and Rime lookups never run there.
+                        if !keyboard.secureEntry, hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
+                            if let commit = keyboard.composition.appendCommunity(Character(current)) { keyboard.commitTypedText(commit) }
+                        } else if !keyboard.secureEntry, hasLetters && !keyboard.english && key.isLetter {
+                            keyboard.composition.append(key)
+                        } else {
+                            keyboard.insertLiteral(current)
+                        }
+                        if keyboard.shifted { keyboard.shifted = false; keyboard.refreshChineseShiftState() }
                     }
-                    if keyboard.shifted {
-                        keyboard.shifted = false
-                        keyboard.refreshChineseShiftState()
-                    }
+                    if hasLetters && key.isLetter { chineseLetterKeys.append((key, cap)) }
                 }
-                if hasLetters && key.isLetter { chineseLetterKeys.append((key, cap)) }
                 if hasLetters { addFlickSymbol(to: cap, letter: key) }
                 keysRow.addArrangedSubview(cap)
             }
@@ -1401,13 +1222,11 @@ final class KeyboardController: UIInputViewController {
             }
             if let leading, !(leading is UIButton) { trailing = UIView() }
             let insetControls = layout == .compact && last && !nineKeys
-            let leftGap = insetControls ? UIView() : nil
-            let rightGap = insetControls ? UIView() : nil
+            let leftGap = insetControls ? UIView() : nil, rightGap = insetControls ? UIView() : nil
             for item in [leading, leftGap, keysRow, rightGap, trailing].compactMap({ $0 }) {
                 row.addArrangedSubview(item)
                 if item !== keysRow {
-                    let fraction: CGFloat = item is UIButton ? (insetControls ? 0.12 : 0.14)
-                        : (insetControls ? 0.03 : 0.05)
+                    let fraction: CGFloat = item is UIButton ? (insetControls ? 0.12 : 0.14) : (insetControls ? 0.03 : 0.05)
                     item.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: fraction).isActive = true
                 }
             }
@@ -1423,18 +1242,20 @@ final class KeyboardController: UIInputViewController {
         key.accessibilityTraits = active ? [.button, .selected] : .button
     }
 
-    private func refreshChineseShiftState() {
-        guard !english, page == .letters, !nineKeys else { return }
-        if let chineseShiftKey {
-            let traits: UIAccessibilityTraits = shifted ? [.button, .selected] : .button
-            if chineseShiftKey.accessibilityTraits != traits {
-                setShiftAppearance(chineseShiftKey, active: shifted)
-            }
+    private func updateShiftCase(shiftKey: UIButton?, letterKeys: [(letter: Character, key: UIButton)], active: Bool) {
+        if let shiftKey {
+            let traits: UIAccessibilityTraits = active ? [.button, .selected] : .button
+            if shiftKey.accessibilityTraits != traits { setShiftAppearance(shiftKey, active: active) }
         }
-        for (letter, key) in chineseLetterKeys {
-            let title = shifted ? String(letter).uppercased() : String(letter)
+        for (letter, key) in letterKeys {
+            let title = active ? String(letter).uppercased() : String(letter)
             if key.configuration?.title != title { key.configuration?.title = title }
         }
+    }
+
+    private func refreshChineseShiftState() {
+        guard !english, page == .letters, !nineKeys else { return }
+        updateShiftCase(shiftKey: chineseShiftKey, letterKeys: chineseLetterKeys, active: shifted)
     }
 
     private var isCodeLikeASCIIField: Bool {
@@ -1450,19 +1271,13 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func refreshEnglishKeyCase() {
-        guard let englishShiftKey else { return }
+        guard englishShiftKey != nil else { return }
         let before = textDocumentProxy.documentContextBeforeInput ?? (textDocumentProxy.hasText ? nil : "")
         let enabled = englishShiftOverride ?? (allowsEnglishTypingAssistance && EnglishTyping.shouldCapitalize(
-            textDocumentProxy.autocapitalizationType ?? .sentences,
-            before: before
+            textDocumentProxy.autocapitalizationType ?? .sentences, before: before
         ))
         englishShifted = enabled
-        let traits: UIAccessibilityTraits = enabled ? [.button, .selected] : .button
-        if englishShiftKey.accessibilityTraits != traits { setShiftAppearance(englishShiftKey, active: enabled) }
-        for (letter, key) in englishLetterKeys {
-            let title = enabled ? String(letter).uppercased() : String(letter)
-            if key.configuration?.title != title { key.configuration?.title = title }
-        }
+        updateShiftCase(shiftKey: englishShiftKey, letterKeys: englishLetterKeys, active: enabled)
     }
 
     private func rebuildControls(layout: KeyLayout, wideNine: Bool) {
@@ -1473,26 +1288,22 @@ final class KeyboardController: UIInputViewController {
             globe.configuration?.image = UIImage(systemName: "globe")
             globe.accessibilityLabel = L10n.text("切换键盘", "Switch Keyboard")
             globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
-            controls.addArrangedSubview(globe)
-            compactWidths.append((globe, 0.12))
+            controls.addArrangedSubview(globe); compactWidths.append((globe, 0.12))
         }
         let switching = pageKey(page == .letters ? .numbers : .letters)
-        controls.addArrangedSubview(switching)
-        compactWidths.append((switching, page == .letters ? 0.18 : 0.14))
+        controls.addArrangedSubview(switching); compactWidths.append((switching, page == .letters ? 0.18 : 0.14))
         if page == .letters {
             let punctuation = punctuationKey()
-            controls.addArrangedSubview(punctuation)
-            compactWidths.append((punctuation, 0.09))
+            controls.addArrangedSubview(punctuation); compactWidths.append((punctuation, 0.09))
         }
         if nineKeys {
             let backspace = backspaceButton()
-            controls.addArrangedSubview(backspace)
-            compactWidths.append((backspace, 0.10))
+            controls.addArrangedSubview(backspace); compactWidths.append((backspace, 0.10))
         }
         if !wideNine && layout != .compact {
             let navigation = navigationKeys()
             controls.addArrangedSubview(navigation)
-            navigation.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            navigation.constrainWidth(150)
         }
         let space = button("", style: .space) { $0.insert(defaultText: " ") }
         space.accessibilityLabel = L10n.text("空格", "Space")
@@ -1501,42 +1312,29 @@ final class KeyboardController: UIInputViewController {
             space.configuration?.image = voiceMicImage()
             space.configuration?.baseForegroundColor = .secondaryLabel
             spaceMicKey = space
-        } else {
-            spaceMicKey = nil
-        }
+        } else { spaceMicKey = nil }
         let drag = UILongPressGestureRecognizer(target: self, action: #selector(moveCursor(_:)))
-        drag.delegate = self
-        space.addGestureRecognizer(drag)
+        drag.delegate = self; space.addGestureRecognizer(drag)
         let voiceHold = UILongPressGestureRecognizer(target: self, action: #selector(spaceVoiceHold(_:)))
-        voiceHold.minimumPressDuration = 0.65
-        voiceHold.delegate = self
-        space.addGestureRecognizer(voiceHold)
+        voiceHold.minimumPressDuration = 0.65; voiceHold.delegate = self; space.addGestureRecognizer(voiceHold)
         controls.addArrangedSubview(space)
         if page == .letters {
             let language = languageKey()
-            controls.addArrangedSubview(language)
-            compactWidths.append((language, 0.12))
+            controls.addArrangedSubview(language); compactWidths.append((language, 0.12))
         }
         let enter = button(L10n.text("回车", "Return"), style: .accent) { $0.commitReturn() }
-        enter.configuration?.contentInsets.leading = 5
-        enter.configuration?.contentInsets.trailing = 5
-        enter.configuration?.titleLineBreakMode = .byClipping
-        enter.titleLabel?.numberOfLines = 1
+        enter.configureSingleLineTitle(insets: 5)
         enter.accessibilityIdentifier = "keyboard-return"
         enterKey = enter
         controls.addArrangedSubview(enter)
         enter.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: layout == .compact ? 0.20 : 0.16).isActive = true
         if layout == .compact {
-            for (cap, width) in compactWidths {
-                cap.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: width).isActive = true
-            }
-        }
-        if layout != .compact {
+            for (cap, width) in compactWidths { cap.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: width).isActive = true }
+        } else {
             // Give the remaining width to Space, including its cursor-drag surface.
             for case let cap as UIButton in controls.arrangedSubviews where cap !== enter && cap !== space {
-                let width = layout == .tablet ? cap.widthAnchor.constraint(equalToConstant: 56)
-                    : cap.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: 0.075)
-                width.isActive = true
+                if layout == .tablet { cap.constrainWidth(56) }
+                else { cap.widthAnchor.constraint(equalTo: controls.widthAnchor, multiplier: 0.075).isActive = true }
             }
         }
         rows.addArrangedSubview(controls)
@@ -1544,11 +1342,10 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func punctuationKey() -> UIButton {
-        let pair: (primary: Character, alternate: Character)
-        switch field {
-        case .emailAddress: pair = ("@", ".")
-        case .URL: pair = ("/", ".")
-        default: pair = usesASCIIPunctuation ? (".", ",") : ("，", "。")
+        let pair: (primary: Character, alternate: Character) = switch field {
+        case .emailAddress: ("@", ".")
+        case .URL: ("/", ".")
+        default: usesASCIIPunctuation ? (".", ",") : ("，", "。")
         }
         let cap = button(String(pair.primary), style: .control) { $0.insertLiteral(String(pair.primary)) }
         addFlickSymbol(pair.alternate, to: cap)
@@ -1556,28 +1353,17 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func languageKey() -> UIButton {
-        let chineseTitle = L10n.text("中", "ZH")
-        let englishTitle = L10n.text("英", "EN")
+        let chineseTitle = L10n.text("中", "ZH"), englishTitle = L10n.text("英", "EN")
         let titleText = "\(chineseTitle)/\(englishTitle)"
         let cap = button(titleText, style: .control) {
-            $0.finishComposition()
-            $0.english.toggle()
-            $0.shifted = false
-            $0.rebuild()
+            $0.finishComposition(); $0.english.toggle(); $0.shifted = false; $0.rebuild()
         }
         var title = AttributedString(titleText)
-        title.foregroundColor = UIColor.secondaryLabel
-        if let range = title.range(of: english ? englishTitle : chineseTitle) {
-            title[range].foregroundColor = YahTheme.accentUIColor
-        }
+        title.foregroundColor = .secondaryLabel
+        if let range = title.range(of: english ? englishTitle : chineseTitle) { title[range].foregroundColor = YahTheme.accentUIColor }
         cap.configuration?.attributedTitle = title
-        cap.configuration?.contentInsets.leading = 5
-        cap.configuration?.contentInsets.trailing = 5
-        cap.configuration?.titleLineBreakMode = .byClipping
-        cap.titleLabel?.numberOfLines = 1
-        cap.accessibilityLabel = english
-            ? L10n.text("切换为中文输入", "Switch to Chinese Input")
-            : L10n.text("切换为英文输入", "Switch to English Input")
+        cap.configureSingleLineTitle(insets: 5)
+        cap.accessibilityLabel = english ? L10n.text("切换为中文输入", "Switch to Chinese Input") : L10n.text("切换为英文输入", "Switch to English Input")
         cap.accessibilityValue = english ? L10n.text("英文", "English") : L10n.text("中文", "Chinese")
         cap.accessibilityIdentifier = english ? "keyboard-switch-to-chinese" : "keyboard-switch-to-english"
         return cap
@@ -1591,28 +1377,16 @@ final class KeyboardController: UIInputViewController {
         cap.addAction(UIAction { [weak self, weak cap] _ in
             guard let self, let cap else { return }
             // A layout built before the field became secure must not start a composition.
-            if secureEntry {
-                commitTypedText(shifted ? String(code).uppercased() : String(code))
-                if shifted {
-                    shifted = false
-                    refreshChineseShiftState()
-                    refresh()
-                }
-                return
-            }
-            if shifted {
-                if let commit = composition.appendCommunity(Character(String(code).uppercased())) {
-                    commitTypedText(commit)
-                }
-                shifted = false
-                refreshChineseShiftState()
-                refresh()
-                return
+            if secureEntry || shifted {
+                if secureEntry { commitTypedText(shifted ? String(code).uppercased() : String(code)) }
+                else if let commit = composition.appendCommunity(Character(String(code).uppercased())) { commitTypedText(commit) }
+                if shifted { shifted = false; refreshChineseShiftState() }
+                refresh(); return
             }
             let prefix = composition.spelling
             composition.append(code)
-            if let point = cap.takeNeighbourPoint(), let adjacent = letterKeys.first(where: { other in
-                other !== cap && other.bounds.contains(other.convert(point, from: cap))
+            if let point = cap.takeNeighbourPoint(), let adjacent = letterKeys.first(where: {
+                $0 !== cap && $0.bounds.contains($0.convert(point, from: cap))
             }), let neighbour = adjacent.code {
                 edgeTouches.append(EdgeTouch(prefix: prefix + String(code), neighbour: neighbour))
             }
@@ -1623,53 +1397,34 @@ final class KeyboardController: UIInputViewController {
     }
 
     private var isEnteringCode: Bool {
-        guard !english, communityID == nil, scheme != .nine else { return false }
-        let first = composition.spelling.first
-        return first == "R" || first == "U"
+        !english && communityID == nil && scheme != .nine && (composition.spelling.first == "R" || composition.spelling.first == "U")
     }
 
     private func acceptsCodeCharacter(_ key: Character) -> Bool {
         guard isEnteringCode else { return false }
-        if key.isNumber { return true }
-        return composition.spelling.first == "U" ? "abcdef".contains(key) : key == "."
+        return key.isNumber || (composition.spelling.first == "U" ? "abcdef".contains(key) : key == ".")
     }
 
     private static func buildFlickTable(_ rows: [(String, String)]) -> [Character: Character] {
-        var table: [Character: Character] = [:]
-        table.reserveCapacity(26)
-        for (letters, symbols) in rows {
-            for (letter, symbol) in zip(letters, symbols) {
-                table[letter] = symbol
-            }
-        }
-        return table
+        Dictionary(uniqueKeysWithValues: rows.flatMap { zip($0.0, $0.1) })
     }
 
     private static let englishFlickSymbols = buildFlickTable([
-        ("qwertyuiop", "1234567890"),
-        ("asdfghjkl", "@#$%&*-+/"),
-        ("zxcvbnm", "!?(),.:")
+        ("qwertyuiop", "1234567890"), ("asdfghjkl", "@#$%&*-+/"), ("zxcvbnm", "!?(),.:")
     ])
-
     private static let chineseFlickSymbols = buildFlickTable([
-        ("qwertyuiop", "1234567890"),
-        ("asdfghjkl", "＠＃￥％＆＊－＋／"),
-        ("zxcvbnm", "！？（）。，：")
+        ("qwertyuiop", "1234567890"), ("asdfghjkl", "＠＃￥％＆＊－＋／"), ("zxcvbnm", "！？（）。，：")
     ])
 
     private func addFlickSymbol(to cap: UIButton, letter: Character) {
-        guard appearance.flickSymbols,
-              let symbol = (english ? Self.englishFlickSymbols : Self.chineseFlickSymbols)[letter] else { return }
-        addFlickSymbol(symbol, to: cap)
+        if appearance.flickSymbols, let symbol = (english ? Self.englishFlickSymbols : Self.chineseFlickSymbols)[letter] {
+            addFlickSymbol(symbol, to: cap)
+        }
     }
 
     private func addFlickSymbol(_ symbol: Character, to cap: UIButton) {
         guard appearance.flickSymbols else { return }
-        let hint = UILabel()
-        hint.text = String(symbol)
-        hint.textColor = .secondaryLabel
-        hint.font = .systemFont(ofSize: 9, weight: .medium)
-        hint.textAlignment = .center
+        let hint = UILabel.make(text: String(symbol), font: .systemFont(ofSize: 9, weight: .medium), color: .secondaryLabel, align: .center)
         hint.isAccessibilityElement = false
         hint.translatesAutoresizingMaskIntoConstraints = false
         cap.addSubview(hint)
@@ -1678,8 +1433,7 @@ final class KeyboardController: UIInputViewController {
             hint.centerXAnchor.constraint(equalTo: cap.centerXAnchor)
         ])
         let flick = SymbolFlick(target: self, action: #selector(insertFlickSymbol(_:)))
-        flick.symbol = symbol
-        flick.direction = .up
+        flick.symbol = symbol; flick.direction = .up
         cap.addGestureRecognizer(flick)
         cap.accessibilityHint = L10n.text("上划输入\(symbol)", "Swipe up to type \(symbol)")
     }
@@ -1842,22 +1596,16 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func styledButton(_ title: String, style: KeyStyle, key: UIButton = UIButton(type: .custom)) -> UIButton {
-        var config = UIButton.Configuration.plain()
+        let font = keyFont(style)
+        var config = UIButton.Configuration.plain().withFont(font)
         config.title = title
         config.baseForegroundColor = style == .accent ? Self.accentInk : .label
         config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 1, bottom: 0, trailing: 1)
-        let font = keyFont(style)
         if let candidateKey = key as? CandidateStripButton {
             candidateKey.configuredFont = font
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { [weak candidateKey] attributes in
                 var result = attributes
                 result.font = candidateKey?.configuredFont
-                return result
-            }
-        } else {
-            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
-                var result = attributes
-                result.font = font
                 return result
             }
         }
@@ -1874,8 +1622,7 @@ final class KeyboardController: UIInputViewController {
             if style == .preferredCandidate { config.baseForegroundColor = YahTheme.accentUIColor }
             config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
             config.background.backgroundInsets = NSDirectionalEdgeInsets(top: 2, leading: 0, bottom: 2, trailing: 0)
-            key.setContentHuggingPriority(.required, for: .horizontal)
-            key.setContentCompressionResistancePriority(.required, for: .horizontal)
+            key.hug(.required)
         }
         config.background.backgroundColor = color
         key.configuration = config
@@ -2138,43 +1885,29 @@ final class KeyboardController: UIInputViewController {
 
     private func handleSettingsAction(_ action: KeyboardSettingsPanel.Action) {
         switch action {
-        case .close:
-            closeSettings()
+        case .close: closeSettings()
         case .selectScheme(let raw):
-            guard let choice = Scheme(rawValue: raw),
-                  switchToBuiltInScheme(choice, resetPage: true) else { return }
+            guard let choice = Scheme(rawValue: raw), switchToBuiltInScheme(choice, resetPage: true) else { return }
             UserDefaults.standard.set(choice.rawValue, forKey: "scheme")
             let shared = Self.sharedDefaults
             shared?.set(choice.rawValue, forKey: "scheme")
             let revision = (shared?.integer(forKey: "schemeSelectionRevision") ?? 0) + 1
             shared?.set(revision, forKey: "schemeSelectionRevision")
             UserDefaults.standard.set(revision, forKey: "keyboardSharedSchemeRevision")
-            rebuild()
-            refresh()
-            refreshSettingsPanel()
+            rebuild(); refresh(); refreshSettingsPanel()
         case .selectCommunityScheme(let id):
             guard activateCommunity(id) else { return }
-            rebuild()
-            refresh()
-            refreshSettingsPanel()
+            rebuild(); refresh(); refreshSettingsPanel()
         case .selectOutputForm(let raw):
             guard let form = RimeOutputForm(rawValue: raw) else { return }
-            outputForm = form
-            composition.setOutputForm(form)
-            form.save()
-            refresh()
-            refreshSettingsPanel()
+            outputForm = form; composition.setOutputForm(form); form.save()
+            refresh(); refreshSettingsPanel()
         case .setHeight(let raw):
-            guard let level = KeyboardAppearance.Level(rawValue: raw) else { return }
-            updateKeyboardAppearance(updatingLayout: true) { $0.height = level }
+            if let level = KeyboardAppearance.Level(rawValue: raw) { updateKeyboardAppearance(updatingLayout: true) { $0.height = level } }
         case .setFont(let raw):
-            guard let level = KeyboardAppearance.Level(rawValue: raw) else { return }
-            updateKeyboardAppearance(updatingLayout: true) { $0.font = level }
+            if let level = KeyboardAppearance.Level(rawValue: raw) { updateKeyboardAppearance(updatingLayout: true) { $0.font = level } }
         case .toggleHaptics:
-            updateKeyboardAppearance {
-                $0.haptics.toggle()
-                if $0.haptics { playKeyFeedback() } else { feedback = nil }
-            }
+            updateKeyboardAppearance { $0.haptics.toggle(); if $0.haptics { playKeyFeedback() } else { feedback = nil } }
         case .toggleFlickSymbols:
             updateKeyboardAppearance(rebuilding: true) { $0.flickSymbols.toggle() }
         case .resetAppearance:
@@ -2184,60 +1917,41 @@ final class KeyboardController: UIInputViewController {
             let enabled = contextualRanking == nil
             UserDefaults.standard.set(enabled, forKey: Self.contextPreference)
             if enabled { enableContextualRanking() } else { contextualRanking = nil }
-            refresh()
-            refreshSettingsPanel()
-        case .insertPhrase(let phrase):
-            commitTypedText(phrase)
-            closeSettings()
+            refresh(); refreshSettingsPanel()
+        case .insertPhrase(let phrase): commitTypedText(phrase); closeSettings()
         case .saveSelectionPhrase:
             guard let selection = textDocumentProxy.selectedText else { return }
-            phrases.add(selection)
-            refreshSettingsPanel()
-        case .removePhrase(let phrase):
-            phrases.remove(phrase)
-            refreshSettingsPanel()
-        case .startVoice:
-            closeSettings()
-            openVoice()
+            phrases.add(selection); refreshSettingsPanel()
+        case .removePhrase(let phrase): phrases.remove(phrase); refreshSettingsPanel()
+        case .startVoice: closeSettings(); openVoice()
         case .insertLatestVoice:
             guard let document = currentDocumentID, let result = VoiceDelivery.latestUninserted() else { return }
             let id = result.id, recording = result.recordingID
             guard currentDocumentID == document,
                   let item = recording.flatMap(VoiceHandoff.pending(for:)) ?? VoiceHandoff.pending(),
                   item.id == id else { return }
-            closeSettings()
-            insertPendingVoice(item, explicitlyHere: true)
-        case .endStandby:
-            endStandby()
-            refreshSettingsPanel()
+            closeSettings(); insertPendingVoice(item, explicitlyHere: true)
+        case .endStandby: endStandby(); refreshSettingsPanel()
         }
     }
 
     private func refreshSettingsPanel() {
-        let state = KeyboardSettingsPanel.State(
-            schemes: Scheme.allCases.map {
-                .init(id: $0.rawValue, title: $0.title, selected: communityID == nil && $0 == scheme)
-            },
-            communitySchemes: (communityLibrary?.schemes ?? []).map {
-                .init(id: $0.id, title: $0.name, selected: $0.id == communityID)
-            },
+        settingsPanel.render(.init(
+            schemes: Scheme.allCases.map { .init(id: $0.rawValue, title: $0.title, selected: communityID == nil && $0 == scheme) },
+            communitySchemes: (communityLibrary?.schemes ?? []).map { .init(id: $0.id, title: $0.name, selected: $0.id == communityID) },
             currentSchemeTitle: schemeTitle,
             outputForms: (communityID == nil ? RimeOutputForm.allCases : [.simplified, .traditional]).map {
                 .init(id: $0.rawValue, title: $0.title, selected: $0 == effectiveOutputForm)
             },
             currentOutputFormTitle: effectiveOutputForm.title,
-            heightLevel: appearance.height.rawValue,
-            fontLevel: appearance.font.rawValue,
-            hapticsEnabled: appearance.haptics,
-            flickSymbolsEnabled: appearance.flickSymbols,
-            contextualEnabled: contextualRanking != nil,
-            phrases: phrases.entries,
+            heightLevel: appearance.height.rawValue, fontLevel: appearance.font.rawValue,
+            hapticsEnabled: appearance.haptics, flickSymbolsEnabled: appearance.flickSymbols,
+            contextualEnabled: contextualRanking != nil, phrases: phrases.entries,
             canSaveSelection: textDocumentProxy.selectedText?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
             hasStandby: hasFullAccess && VoiceHandoff.standby() != nil,
             endingStandby: hasFullAccess && VoiceHandoff.standby().map { endingStandby?.id == $0.id } == true,
             hasUninsertedVoice: currentDocumentID != nil && VoiceDelivery.latestUninserted() != nil
-        )
-        settingsPanel.render(state)
+        ))
     }
 
     private func refresh() {
@@ -2353,27 +2067,16 @@ private final class CandidateScrollView: UIScrollView {
 }
 
 private final class KeyboardSettingsPanel: UIView {
-    struct Option {
-        let id: String
-        let title: String
-        let selected: Bool
-    }
+    struct Option { let id, title: String; let selected: Bool }
     struct State {
-        let schemes: [Option]
-        let communitySchemes: [Option]
+        let schemes, communitySchemes: [Option]
         let currentSchemeTitle: String
         let outputForms: [Option]
         let currentOutputFormTitle: String
-        let heightLevel: Int
-        let fontLevel: Int
-        let hapticsEnabled: Bool
-        let flickSymbolsEnabled: Bool
-        let contextualEnabled: Bool
+        let heightLevel, fontLevel: Int
+        let hapticsEnabled, flickSymbolsEnabled, contextualEnabled: Bool
         let phrases: [String]
-        let canSaveSelection: Bool
-        let hasStandby: Bool
-        let endingStandby: Bool
-        let hasUninsertedVoice: Bool
+        let canSaveSelection, hasStandby, endingStandby, hasUninsertedVoice: Bool
     }
     private enum Page: Equatable {
         case root, schemes, outputForm, appearance, phrases, voice
@@ -2390,74 +2093,44 @@ private final class KeyboardSettingsPanel: UIView {
     }
 
     enum Action {
-        case close
-        case selectScheme(String)
-        case selectCommunityScheme(String)
-        case selectOutputForm(String)
-        case setHeight(Int)
-        case setFont(Int)
-        case toggleHaptics
-        case toggleFlickSymbols
-        case resetAppearance
-        case toggleContextual
-        case insertPhrase(String)
-        case saveSelectionPhrase
-        case removePhrase(String)
-        case startVoice
-        case insertLatestVoice
-        case endStandby
+        case close, selectScheme(String), selectCommunityScheme(String), selectOutputForm(String)
+        case setHeight(Int), setFont(Int), toggleHaptics, toggleFlickSymbols, resetAppearance, toggleContextual
+        case insertPhrase(String), saveSelectionPhrase, removePhrase(String), startVoice, insertLatestVoice, endStandby
     }
 
     var onAction: ((Action) -> Void)?
-
     private var page: Page = .root
     private var lastState: State?
 
     private static let tileIconConfig = UIImage.SymbolConfiguration(pointSize: 18, weight: .medium)
     private static let chipIconConfig = UIImage.SymbolConfiguration(pointSize: 13, weight: .medium)
     private static let backIcon = UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+    private static let tileColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.24, alpha: 1) : .white }
+    private static let activeTileColor = UIColor { traits in
+        YahTheme.accentUIColor.resolvedColor(with: traits).withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.28 : 0.12)
+    }
 
     private let navBar = UIStackView()
     private let backButton = UIButton(type: .system)
     private let titleLabel = UILabel()
     private let closeButton = UIButton(type: .system)
     private let scrollView = UIScrollView()
-    private let contentStack = UIStackView()
-
-    private static let tileColor = UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 0.24, alpha: 1) : .white }
-    private static let activeTileColor = UIColor { traits in
-        YahTheme.accentUIColor.resolvedColor(with: traits)
-            .withAlphaComponent(traits.userInterfaceStyle == .dark ? 0.28 : 0.12)
-    }
+    private let contentStack = UIStackView(axis: .vertical, spacing: 8)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        let rootStack = UIStackView()
-        rootStack.axis = .vertical
-        rootStack.spacing = 6
-        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        let rootStack = UIStackView(axis: .vertical, spacing: 6)
         addSubview(rootStack)
-        NSLayoutConstraint.activate([
-            rootStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            rootStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
-            rootStack.topAnchor.constraint(equalTo: topAnchor, constant: 4),
-            rootStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
-        ])
+        rootStack.pin(to: self, insets: UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6))
 
         var backConfig = UIButton.Configuration.plain()
-        backConfig.image = Self.backIcon
-        backConfig.imagePadding = 3
+        backConfig.image = Self.backIcon; backConfig.imagePadding = 3
         backConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 8)
         backButton.configuration = backConfig
-        backButton.addAction(UIAction { [weak self] _ in
-            guard let self else { return }
-            page = .root
-            if let lastState { render(lastState) }
-        }, for: .touchUpInside)
+        backButton.addAction(UIAction { [weak self] _ in self?.navigate(to: .root) }, for: .touchUpInside)
 
         titleLabel.font = .preferredFont(forTextStyle: .subheadline).withWeight(.semibold)
-        titleLabel.textAlignment = .center
-        titleLabel.textColor = .label
+        titleLabel.textAlignment = .center; titleLabel.textColor = .label
 
         var closeConfig = UIButton.Configuration.plain()
         closeConfig.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 4)
@@ -2465,35 +2138,19 @@ private final class KeyboardSettingsPanel: UIView {
         closeButton.addAction(UIAction { [weak self] _ in self?.onAction?(.close) }, for: .touchUpInside)
 
         navBar.alignment = .center
-        navBar.addArrangedSubview(backButton)
-        navBar.addArrangedSubview(titleLabel)
-        navBar.addArrangedSubview(closeButton)
-        navBar.heightAnchor.constraint(equalToConstant: 32).isActive = true
-        backButton.setContentHuggingPriority(.required, for: .horizontal)
-        closeButton.setContentHuggingPriority(.required, for: .horizontal)
+        for v in [backButton, titleLabel, closeButton] { navBar.addArrangedSubview(v) }
+        navBar.constrainHeight(32)
+        backButton.hug(.required); closeButton.hug(.required)
         rootStack.addArrangedSubview(navBar)
 
         scrollView.showsVerticalScrollIndicator = false
         scrollView.contentInsetAdjustmentBehavior = .never
-        contentStack.axis = .vertical
-        contentStack.spacing = 8
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        scrollView.addSubview(contentStack)
-        NSLayoutConstraint.activate([
-            contentStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            contentStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
-            contentStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            contentStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            contentStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor)
-        ])
+        scrollView.embedScrollContent(contentStack, axis: .vertical)
         rootStack.addArrangedSubview(scrollView)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func resetToRoot() {
-        page = .root
-    }
+    func resetToRoot() { page = .root }
 
     func render(_ state: State) {
         lastState = state
@@ -2505,77 +2162,44 @@ private final class KeyboardSettingsPanel: UIView {
         scrollView.setContentOffset(.zero, animated: false)
 
         switch page {
-        case .root:
-            renderRoot(state)
-        case .schemes:
-            renderSchemes(state)
-        case .outputForm:
-            renderOutputForms(state)
-        case .appearance:
-            renderAppearance(state)
-        case .phrases:
-            renderPhrases(state)
-        case .voice:
-            renderVoice(state)
+        case .root: renderRoot(state)
+        case .schemes: renderSchemes(state)
+        case .outputForm: addOptionGrid(state.outputForms) { [weak self] in self?.onAction?(.selectOutputForm($0)) }
+        case .appearance: renderAppearance(state)
+        case .phrases: renderPhrases(state)
+        case .voice: renderVoice(state)
         }
     }
 
     private func renderRoot(_ state: State) {
-        let row1 = UIStackView(arrangedSubviews: [
-            makeTile(icon: "keyboard", title: L10n.text("输入方案", "Input Scheme"), subtitle: state.currentSchemeTitle, active: false) { [weak self] in
-                self?.navigate(to: .schemes)
-            },
-            makeTile(icon: "character.book.closed", title: L10n.text("输出字形", "Output Script"), subtitle: state.currentOutputFormTitle, active: false) { [weak self] in
-                self?.navigate(to: .outputForm)
-            },
-            makeTile(icon: "slider.horizontal.3", title: L10n.text("外观与触感", "Appearance"), subtitle: L10n.text("高度 · 字号", "Height · Size"), active: false) { [weak self] in
-                self?.navigate(to: .appearance)
-            }
-        ])
-        row1.distribution = .fillEqually
-        row1.spacing = 8
-        row1.heightAnchor.constraint(equalToConstant: 82).isActive = true
-
         let count = state.phrases.count.formatted(.number.locale(L10n.locale))
         let phraseCount = state.phrases.isEmpty ? L10n.text("暂无", "None") : L10n.text("\(count) 条", "\(count) saved")
-        let row2 = UIStackView(arrangedSubviews: [
-            makeTile(icon: "text.quote", title: L10n.text("快捷短语", "Quick Phrases"), subtitle: phraseCount, active: false) { [weak self] in
-                self?.navigate(to: .phrases)
-            },
-            makeTile(icon: "sparkles", title: L10n.text("按上文选词", "Context Ranking"), subtitle: state.contextualEnabled ? L10n.text("已开启", "On") : L10n.text("已关闭", "Off"), active: state.contextualEnabled) { [weak self] in
-                self?.onAction?(.toggleContextual)
-            },
+        let row1 = [
+            makeTile(icon: "keyboard", title: L10n.text("输入方案", "Input Scheme"), subtitle: state.currentSchemeTitle) { [weak self] in self?.navigate(to: .schemes) },
+            makeTile(icon: "character.book.closed", title: L10n.text("输出字形", "Output Script"), subtitle: state.currentOutputFormTitle) { [weak self] in self?.navigate(to: .outputForm) },
+            makeTile(icon: "slider.horizontal.3", title: L10n.text("外观与触感", "Appearance"), subtitle: L10n.text("高度 · 字号", "Height · Size")) { [weak self] in self?.navigate(to: .appearance) }
+        ]
+        let row2 = [
+            makeTile(icon: "text.quote", title: L10n.text("快捷短语", "Quick Phrases"), subtitle: phraseCount) { [weak self] in self?.navigate(to: .phrases) },
+            makeTile(icon: "sparkles", title: L10n.text("按上文选词", "Context Ranking"), subtitle: state.contextualEnabled ? L10n.text("已开启", "On") : L10n.text("已关闭", "Off"), active: state.contextualEnabled) { [weak self] in self?.onAction?(.toggleContextual) },
             makeTile(icon: state.hasStandby && !state.endingStandby ? "mic.fill" : "mic", title: L10n.text("语音工具", "Dictation"), subtitle: state.hasStandby ? L10n.text("待机中", "Standby") : L10n.text("语音输入", "Dictation"), active: state.hasStandby) { [weak self] in
                 guard let self else { return }
-                if state.hasStandby || state.hasUninsertedVoice {
-                    navigate(to: .voice)
-                } else {
-                    onAction?(.startVoice)
-                }
+                if state.hasStandby || state.hasUninsertedVoice { navigate(to: .voice) } else { onAction?(.startVoice) }
             }
-        ])
-        row2.distribution = .fillEqually
-        row2.spacing = 8
-        row2.heightAnchor.constraint(equalToConstant: 82).isActive = true
-
-        contentStack.addArrangedSubview(row1)
-        contentStack.addArrangedSubview(row2)
-    }
-
-    private func renderSchemes(_ state: State) {
-        addOptionGrid(state.schemes) { [weak self] id in self?.onAction?(.selectScheme(id)) }
-        if !state.communitySchemes.isEmpty {
-            let label = UILabel()
-            label.text = L10n.text("社区方案", "Community Schemes")
-            label.font = .preferredFont(forTextStyle: .caption1).withWeight(.medium)
-            label.textColor = .secondaryLabel
-            contentStack.addArrangedSubview(label)
-            addOptionGrid(state.communitySchemes) { [weak self] id in self?.onAction?(.selectCommunityScheme(id)) }
+        ]
+        for items in [row1, row2] {
+            let row = UIStackView(spacing: 8, distribution: .fillEqually, arranged: items)
+            row.constrainHeight(82)
+            contentStack.addArrangedSubview(row)
         }
     }
 
-    private func renderOutputForms(_ state: State) {
-        addOptionGrid(state.outputForms) { [weak self] id in self?.onAction?(.selectOutputForm(id)) }
+    private func renderSchemes(_ state: State) {
+        addOptionGrid(state.schemes) { [weak self] in self?.onAction?(.selectScheme($0)) }
+        guard !state.communitySchemes.isEmpty else { return }
+        contentStack.addArrangedSubview(UILabel.make(text: L10n.text("社区方案", "Community Schemes"),
+                                                     font: .preferredFont(forTextStyle: .caption1).withWeight(.medium), color: .secondaryLabel))
+        addOptionGrid(state.communitySchemes) { [weak self] in self?.onAction?(.selectCommunityScheme($0)) }
     }
 
     private func renderAppearance(_ state: State) {
@@ -2583,93 +2207,58 @@ private final class KeyboardSettingsPanel: UIView {
             title: L10n.text("键盘高度", "Key Height"),
             items: [(L10n.text("紧凑", "Compact"), -1), (L10n.text("标准", "Standard"), 0), (L10n.text("加高", "Tall"), 1)],
             selected: state.heightLevel
-        ) { [weak self] value in self?.onAction?(.setHeight(value)) })
-
+        ) { [weak self] in self?.onAction?(.setHeight($0)) })
         contentStack.addArrangedSubview(makeSegmentedRow(
             title: L10n.text("按键字号", "Key Size"),
             items: [(L10n.text("小号", "Small"), -1), (L10n.text("标准", "Standard"), 0), (L10n.text("大号", "Large"), 1)],
             selected: state.fontLevel
-        ) { [weak self] value in self?.onAction?(.setFont(value)) })
+        ) { [weak self] in self?.onAction?(.setFont($0)) })
 
-        let bottomRow = UIStackView(arrangedSubviews: [
+        let toggles = UIStackView(spacing: 8, distribution: .fillEqually, arranged: [
             makeActionChip(title: state.hapticsEnabled ? L10n.text("按键触感：开", "Key Haptics On") : L10n.text("按键触感：关", "Key Haptics Off"),
-                           icon: "hand.tap",
-                           active: state.hapticsEnabled) { [weak self] in self?.onAction?(.toggleHaptics) },
+                           icon: "hand.tap", active: state.hapticsEnabled) { [weak self] in self?.onAction?(.toggleHaptics) },
             makeActionChip(title: state.flickSymbolsEnabled ? L10n.text("上滑符号：开", "Swipe-Up Symbols On") : L10n.text("上滑符号：关", "Swipe-Up Symbols Off"),
-                           icon: "hand.draw",
-                           active: state.flickSymbolsEnabled) { [weak self] in self?.onAction?(.toggleFlickSymbols) }
+                           icon: "hand.draw", active: state.flickSymbolsEnabled) { [weak self] in self?.onAction?(.toggleFlickSymbols) }
         ])
-        bottomRow.distribution = .fillEqually
-        bottomRow.spacing = 8
-        bottomRow.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        contentStack.addArrangedSubview(bottomRow)
-        let reset = makeActionChip(title: L10n.text("恢复默认", "Reset Defaults"), icon: "arrow.counterclockwise", active: false) { [weak self] in
-            self?.onAction?(.resetAppearance)
-        }
-        reset.heightAnchor.constraint(equalToConstant: 40).isActive = true
-        contentStack.addArrangedSubview(reset)
+        toggles.constrainHeight(40)
+        contentStack.addArrangedSubview(toggles)
+        addChip(title: L10n.text("恢复默认", "Reset Defaults"), icon: "arrow.counterclockwise", height: 40) { [weak self] in self?.onAction?(.resetAppearance) }
     }
 
     private func renderPhrases(_ state: State) {
-        let saveButton = makeActionChip(
-            title: state.canSaveSelection ? L10n.text("收藏当前选中文字", "Save Selected Text") : L10n.text("先选中文字即可收藏", "Select Text to Save It"),
-            icon: "plus.circle",
-            active: state.canSaveSelection
-        ) { [weak self] in self?.onAction?(.saveSelectionPhrase) }
-        saveButton.isEnabled = state.canSaveSelection
-        saveButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
-        contentStack.addArrangedSubview(saveButton)
+        let save = addChip(title: state.canSaveSelection ? L10n.text("收藏当前选中文字", "Save Selected Text") : L10n.text("先选中文字即可收藏", "Select Text to Save It"),
+                           icon: "plus.circle", active: state.canSaveSelection, height: 38) { [weak self] in self?.onAction?(.saveSelectionPhrase) }
+        save.isEnabled = state.canSaveSelection
 
         if state.phrases.isEmpty {
-            let empty = UILabel()
-            empty.text = L10n.text("暂无收藏短语", "No Saved Phrases")
-            empty.font = .preferredFont(forTextStyle: .footnote)
-            empty.textColor = .secondaryLabel
-            empty.textAlignment = .center
-            empty.heightAnchor.constraint(equalToConstant: 44).isActive = true
+            let empty = UILabel.make(text: L10n.text("暂无收藏短语", "No Saved Phrases"), font: .preferredFont(forTextStyle: .footnote), color: .secondaryLabel, align: .center)
+            empty.constrainHeight(44)
             contentStack.addArrangedSubview(empty)
         } else {
             for phrase in state.phrases {
-                let row = UIStackView()
-                row.spacing = 6
-                let insertBtn = makeActionChip(title: phrase, icon: nil, active: false) { [weak self] in
-                    self?.onAction?(.insertPhrase(phrase))
-                }
+                let insertBtn = makeActionChip(title: phrase, icon: nil, active: false) { [weak self] in self?.onAction?(.insertPhrase(phrase)) }
                 let delBtn = UIButton(type: .system)
                 delBtn.setImage(UIImage(systemName: "trash"), for: .normal)
                 delBtn.accessibilityLabel = L10n.text("移除短语，\(phrase)", "Remove phrase, \(phrase)")
                 delBtn.tintColor = .systemRed
-                delBtn.widthAnchor.constraint(equalToConstant: 36).isActive = true
+                delBtn.constrainWidth(36)
                 delBtn.addAction(UIAction { [weak self] _ in self?.onAction?(.removePhrase(phrase)) }, for: .touchUpInside)
-                row.addArrangedSubview(insertBtn)
-                row.addArrangedSubview(delBtn)
-                row.heightAnchor.constraint(equalToConstant: 38).isActive = true
+                let row = UIStackView(spacing: 6, arranged: [insertBtn, delBtn])
+                row.constrainHeight(38)
                 contentStack.addArrangedSubview(row)
             }
         }
     }
 
     private func renderVoice(_ state: State) {
-        let startBtn = makeActionChip(title: L10n.text("开始语音输入", "Start Dictation"), icon: state.hasStandby && !state.endingStandby ? "mic.fill" : "mic", active: true) { [weak self] in
-            self?.onAction?(.startVoice)
-        }
-        startBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        contentStack.addArrangedSubview(startBtn)
-
+        addChip(title: L10n.text("开始语音输入", "Start Dictation"), icon: state.hasStandby && !state.endingStandby ? "mic.fill" : "mic", active: true) { [weak self] in self?.onAction?(.startVoice) }
         if state.hasUninsertedVoice {
-            let insertBtn = makeActionChip(title: L10n.text("插入上段听写", "Insert Last Transcript"), icon: "text.badge.plus", active: false) { [weak self] in
-                self?.onAction?(.insertLatestVoice)
-            }
-            insertBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            contentStack.addArrangedSubview(insertBtn)
+            addChip(title: L10n.text("插入上段听写", "Insert Last Transcript"), icon: "text.badge.plus") { [weak self] in self?.onAction?(.insertLatestVoice) }
         }
         if state.hasStandby {
-            let endBtn = makeActionChip(title: state.endingStandby ? L10n.text("正在结束连续听写…", "Ending Continuous Dictation…") : L10n.text("结束连续听写", "End Continuous Dictation"),
-                                        icon: "power",
-                                        active: false) { [weak self] in self?.onAction?(.endStandby) }
+            let endBtn = addChip(title: state.endingStandby ? L10n.text("正在结束连续听写…", "Ending Continuous Dictation…") : L10n.text("结束连续听写", "End Continuous Dictation"),
+                                 icon: "power") { [weak self] in self?.onAction?(.endStandby) }
             endBtn.isEnabled = !state.endingStandby
-            endBtn.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            contentStack.addArrangedSubview(endBtn)
         }
     }
 
@@ -2678,100 +2267,71 @@ private final class KeyboardSettingsPanel: UIView {
         if let lastState { render(lastState) }
     }
 
-    private func makeTile(icon: String, title: String, subtitle: String, active: Bool, action: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .custom)
-        var config = UIButton.Configuration.filled()
-        config.baseBackgroundColor = active ? Self.activeTileColor : Self.tileColor
-        config.baseForegroundColor = active ? YahTheme.accentUIColor : .label
-        config.background.cornerRadius = 12
-        config.image = UIImage(systemName: icon, withConfiguration: Self.tileIconConfig)
-        config.imagePlacement = .top
-        config.imagePadding = 6
-        config.title = title
-        config.subtitle = subtitle
-        config.titleAlignment = .center
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4)
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
-            var out = attr
-            out.font = .systemFont(ofSize: 13, weight: .medium)
-            return out
-        }
-        config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
-            var out = attr
-            out.font = .systemFont(ofSize: 11, weight: .regular)
-            out.foregroundColor = active ? YahTheme.accentUIColor : UIColor.secondaryLabel
-            return out
-        }
-        btn.configuration = config
-        btn.titleLabel?.adjustsFontSizeToFitWidth = true
-        btn.titleLabel?.minimumScaleFactor = 0.8
-        btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    @discardableResult
+    private func addChip(title: String, icon: String?, active: Bool = false, height: CGFloat = 44, action: @escaping () -> Void) -> UIButton {
+        let btn = makeActionChip(title: title, icon: icon, active: active, action: action)
+        btn.constrainHeight(height)
+        contentStack.addArrangedSubview(btn)
         return btn
     }
 
     private func addOptionGrid(_ options: [Option], onSelect: @escaping (String) -> Void) {
-        var index = 0
-        while index < options.count {
-            let row = UIStackView()
-            row.distribution = .fillEqually
-            row.spacing = 8
-            row.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            for col in 0..<2 {
-                if index + col < options.count {
-                    let opt = options[index + col]
-                    row.addArrangedSubview(makeActionChip(
-                        title: opt.title,
-                        icon: opt.selected ? "checkmark.circle.fill" : nil,
-                        active: opt.selected
-                    ) { onSelect(opt.id) })
-                } else {
-                    row.addArrangedSubview(UIView())
-                }
+        for index in stride(from: 0, to: options.count, by: 2) {
+            let cells: [UIView] = (0..<2).map { col in
+                guard index + col < options.count else { return UIView() }
+                let opt = options[index + col]
+                return makeActionChip(title: opt.title, icon: opt.selected ? "checkmark.circle.fill" : nil, active: opt.selected) { onSelect(opt.id) }
             }
+            let row = UIStackView(spacing: 8, distribution: .fillEqually, arranged: cells)
+            row.constrainHeight(44)
             contentStack.addArrangedSubview(row)
-            index += 2
         }
     }
 
     private func makeSegmentedRow(title: String, items: [(String, Int)], selected: Int, onSelect: @escaping (Int) -> Void) -> UIView {
-        let row = UIStackView()
-        row.spacing = 8
-        row.alignment = .center
-        let label = UILabel()
-        label.text = title
-        label.font = .systemFont(ofSize: 13, weight: .medium)
-        label.textColor = .secondaryLabel
-        label.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        label.adjustsFontSizeToFitWidth = true
-        label.minimumScaleFactor = 0.8
-        row.addArrangedSubview(label)
+        let label = UILabel.make(text: title, font: .systemFont(ofSize: 13, weight: .medium), color: .secondaryLabel, scale: 0.8)
+        label.constrainWidth(64)
+        let pills = UIStackView(spacing: 6, distribution: .fillEqually, arranged: items.map { name, value in
+            makeActionChip(title: name, icon: nil, active: value == selected) { onSelect(value) }
+        })
+        pills.constrainHeight(36)
+        return UIStackView(spacing: 8, alignment: .center, arranged: [label, pills])
+    }
 
-        let pills = UIStackView()
-        pills.distribution = .fillEqually
-        pills.spacing = 6
-        for (name, value) in items {
-            let chip = makeActionChip(title: name, icon: nil, active: value == selected) { onSelect(value) }
-            pills.addArrangedSubview(chip)
-        }
-        pills.heightAnchor.constraint(equalToConstant: 36).isActive = true
-        row.addArrangedSubview(pills)
-        return row
+    private func makeTile(icon: String, title: String, subtitle: String, active: Bool = false, action: @escaping () -> Void) -> UIButton {
+        makePanelButton(title: title, subtitle: subtitle, icon: icon, iconConfig: Self.tileIconConfig,
+                        cornerRadius: 12, insets: NSDirectionalEdgeInsets(top: 4, leading: 4, bottom: 4, trailing: 4),
+                        titleFont: .systemFont(ofSize: 13, weight: .medium), active: active, action: action)
     }
 
     private func makeActionChip(title: String, icon: String?, active: Bool, action: @escaping () -> Void) -> UIButton {
+        makePanelButton(title: title, subtitle: nil, icon: icon, iconConfig: Self.chipIconConfig,
+                        cornerRadius: 10, insets: NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6),
+                        titleFont: .systemFont(ofSize: 13, weight: active ? .semibold : .regular), active: active, action: action)
+    }
+
+    private func makePanelButton(title: String, subtitle: String?, icon: String?, iconConfig: UIImage.SymbolConfiguration,
+                                 cornerRadius: CGFloat, insets: NSDirectionalEdgeInsets, titleFont: UIFont,
+                                 active: Bool, action: @escaping () -> Void) -> UIButton {
         let btn = UIButton(type: .custom)
-        var config = UIButton.Configuration.filled()
-        config.title = title
-        config.image = icon.flatMap { UIImage(systemName: $0, withConfiguration: Self.chipIconConfig) }
-        config.imagePadding = 5
-        config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+        var config = UIButton.Configuration.filled().withFont(titleFont)
         config.baseBackgroundColor = active ? Self.activeTileColor : Self.tileColor
         config.baseForegroundColor = active ? YahTheme.accentUIColor : .label
-        config.background.cornerRadius = 10
-        config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
-            var out = attr
-            out.font = .systemFont(ofSize: 13, weight: active ? .semibold : .regular)
-            return out
+        config.background.cornerRadius = cornerRadius
+        config.image = icon.flatMap { UIImage(systemName: $0, withConfiguration: iconConfig) }
+        config.contentInsets = insets
+        config.title = title
+        if let subtitle {
+            config.imagePlacement = .top; config.imagePadding = 6
+            config.subtitle = subtitle; config.titleAlignment = .center
+            config.subtitleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attr in
+                var out = attr
+                out.font = .systemFont(ofSize: 11)
+                out.foregroundColor = active ? YahTheme.accentUIColor : UIColor.secondaryLabel
+                return out
+            }
+        } else {
+            config.imagePadding = 5
         }
         btn.configuration = config
         btn.titleLabel?.adjustsFontSizeToFitWidth = true
@@ -2783,8 +2343,97 @@ private final class KeyboardSettingsPanel: UIView {
 
 private extension UIFont {
     func withWeight(_ weight: UIFont.Weight) -> UIFont {
-        let descriptor = fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]])
-        return UIFont(descriptor: descriptor, size: pointSize)
+        UIFont(descriptor: fontDescriptor.addingAttributes([.traits: [UIFontDescriptor.TraitKey.weight: weight]]), size: pointSize)
+    }
+}
+
+private protocol EdgeAnchors {
+    var leadingAnchor: NSLayoutXAxisAnchor { get }
+    var trailingAnchor: NSLayoutXAxisAnchor { get }
+    var topAnchor: NSLayoutYAxisAnchor { get }
+    var bottomAnchor: NSLayoutYAxisAnchor { get }
+}
+extension UIView: EdgeAnchors {}
+extension UILayoutGuide: EdgeAnchors {}
+
+private extension UIView {
+    func pin(to target: EdgeAnchors, insets: UIEdgeInsets = .zero) {
+        translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            leadingAnchor.constraint(equalTo: target.leadingAnchor, constant: insets.left),
+            trailingAnchor.constraint(equalTo: target.trailingAnchor, constant: -insets.right),
+            topAnchor.constraint(equalTo: target.topAnchor, constant: insets.top),
+            bottomAnchor.constraint(equalTo: target.bottomAnchor, constant: -insets.bottom)
+        ])
+    }
+
+    func hug(_ hugging: UILayoutPriority, compress: UILayoutPriority? = nil, axis: NSLayoutConstraint.Axis = .horizontal) {
+        setContentHuggingPriority(hugging, for: axis)
+        setContentCompressionResistancePriority(compress ?? hugging, for: axis)
+    }
+
+    @discardableResult
+    func constrainWidth(_ value: CGFloat, priority: UILayoutPriority = .required) -> NSLayoutConstraint {
+        let c = widthAnchor.constraint(equalToConstant: value)
+        c.priority = priority; c.isActive = true
+        return c
+    }
+
+    @discardableResult
+    func constrainHeight(_ value: CGFloat, priority: UILayoutPriority = .required) -> NSLayoutConstraint {
+        let c = heightAnchor.constraint(equalToConstant: value)
+        c.priority = priority; c.isActive = true
+        return c
+    }
+}
+
+private extension UIScrollView {
+    func embedScrollContent(_ child: UIView, axis: NSLayoutConstraint.Axis) {
+        addSubview(child)
+        child.pin(to: contentLayoutGuide)
+        let cross = axis == .vertical
+            ? child.widthAnchor.constraint(equalTo: frameLayoutGuide.widthAnchor)
+            : child.heightAnchor.constraint(equalTo: frameLayoutGuide.heightAnchor)
+        cross.isActive = true
+    }
+}
+
+private extension UIStackView {
+    convenience init(axis: NSLayoutConstraint.Axis = .horizontal, spacing: CGFloat = 0,
+                     distribution: Distribution = .fill, alignment: Alignment = .fill,
+                     margins: UIEdgeInsets? = nil, arranged: [UIView] = []) {
+        self.init(arrangedSubviews: arranged)
+        self.axis = axis; self.spacing = spacing; self.distribution = distribution; self.alignment = alignment
+        if let margins { isLayoutMarginsRelativeArrangement = true; layoutMargins = margins }
+    }
+}
+
+private extension UILabel {
+    static func make(text: String? = nil, font: UIFont, color: UIColor = .label,
+                     align: NSTextAlignment = .natural, scale: CGFloat? = nil) -> UILabel {
+        let label = UILabel()
+        label.text = text; label.font = font; label.textColor = color; label.textAlignment = align
+        if let scale { label.adjustsFontSizeToFitWidth = true; label.minimumScaleFactor = scale }
+        return label
+    }
+}
+
+private extension UIButton {
+    func configureSingleLineTitle(insets: CGFloat) {
+        configuration?.contentInsets.leading = insets
+        configuration?.contentInsets.trailing = insets
+        configuration?.titleLineBreakMode = .byClipping
+        titleLabel?.numberOfLines = 1
+    }
+}
+
+private extension UIButton.Configuration {
+    func withFont(_ font: UIFont) -> Self {
+        var copy = self
+        copy.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer {
+            var out = $0; out.font = font; return out
+        }
+        return copy
     }
 }
 
@@ -2803,15 +2452,12 @@ private struct KeyboardAppearance {
                     flickSymbols: savedFlickSymbols)
     }
 
-    private static let flickSymbolsKey = "flickSymbols"
-    private static let legacyFlickSymbolsKey = "keyboardAppearance.flickSymbols"
+    private static let flickSymbolsKey = "flickSymbols", legacyFlickSymbolsKey = "keyboardAppearance.flickSymbols"
 
     // The App Group value is the source of truth; fall back to the legacy keyboard-only value once.
     static var savedFlickSymbols: Bool {
-        if let shared = L10n.sharedDefaults?.object(forKey: flickSymbolsKey) as? Bool {
-            return shared
-        }
-        return UserDefaults.standard.object(forKey: legacyFlickSymbolsKey) as? Bool ?? true
+        (L10n.sharedDefaults?.object(forKey: flickSymbolsKey) as? Bool)
+            ?? (UserDefaults.standard.object(forKey: legacyFlickSymbolsKey) as? Bool) ?? true
     }
 
     func save() {
@@ -2830,32 +2476,20 @@ private enum VoiceDelivery {
     private static let ensuredDirectory: URL? = {
         guard let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("YahVoiceDelivery", isDirectory: true) else { return nil }
-        do {
-            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            return url
-        } catch {
-            return nil
-        }
+        return (try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)) != nil ? url : nil
     }()
-    private static let encoder = JSONEncoder()
-    private static let decoder = JSONDecoder()
+    private static let encoder = JSONEncoder(), decoder = JSONDecoder()
 
-    private static func file(_ prefix: String, _ id: UUID) -> URL? {
-        ensuredDirectory?.appendingPathComponent(prefix + id.uuidString)
-    }
+    private static func file(_ prefix: String, _ id: UUID) -> URL? { ensuredDirectory?.appendingPathComponent(prefix + id.uuidString) }
+    private static func exists(_ prefix: String, _ id: UUID) -> Bool { file(prefix, id).map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
 
     static func origin(for recording: UUID) -> UUID? {
-        guard let url = file("origin-", recording), let data = try? Data(contentsOf: url),
-              let value = String(data: data, encoding: .utf8) else { return nil }
-        return UUID(uuidString: value)
+        file("origin-", recording).flatMap { try? Data(contentsOf: $0) }.flatMap { String(data: $0, encoding: .utf8) }.flatMap(UUID.init)
     }
 
     static func latestUninserted() -> VoiceHandoff? {
         if let latest = VoiceHandoff.pending(), !wasInserted(latest.id) { return latest }
-        for id in recordings(in: nil).reversed() {
-            if let item = VoiceHandoff.pending(for: id), !wasInserted(item.id) { return item }
-        }
-        return nil
+        return recordings(in: nil).reversed().lazy.compactMap { VoiceHandoff.pending(for: $0) }.first { !wasInserted($0.id) }
     }
 
     static func recordings(in document: UUID?) -> [UUID] {
@@ -2866,36 +2500,30 @@ private enum VoiceDelivery {
             guard name.hasPrefix("origin-"), let id = UUID(uuidString: String(name.dropFirst(7))) else { return nil }
             if let document, (try? Data(contentsOf: url)) != Data(document.uuidString.utf8) { return nil }
             return (id, (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast)
-        }.sorted { $0.1 < $1.1 }.map { $0.0 }
+        }.sorted { $0.1 < $1.1 }.map(\.0)
     }
 
     static func bind(_ recording: UUID, to document: UUID) -> UUID? {
         if let prior = origin(for: recording) { return prior }
-        guard let url = file("origin-", recording) else { return nil }
-        do {
-            try Data(document.uuidString.utf8).write(to: url, options: .withoutOverwriting)
-            return document
-        } catch { return origin(for: recording) }
+        guard let url = file("origin-", recording),
+              (try? Data(document.uuidString.utf8).write(to: url, options: .withoutOverwriting)) != nil else { return origin(for: recording) }
+        return document
     }
 
     @discardableResult
     static func rebind(_ recording: UUID, to document: UUID) -> UUID? {
-        guard let url = file("origin-", recording) else { return nil }
-        do {
-            try Data(document.uuidString.utf8).write(to: url, options: .atomic)
-            return document
-        } catch { return origin(for: recording) }
+        guard let url = file("origin-", recording),
+              (try? Data(document.uuidString.utf8).write(to: url, options: .atomic)) != nil else { return origin(for: recording) }
+        return document
     }
 
     static func wasInserted(_ id: UUID) -> Bool {
-        if UserDefaults.standard.string(forKey: "lastInsertedVoice") == id.uuidString { return true }
-        return file("inserted-", id).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        UserDefaults.standard.string(forKey: "lastInsertedVoice") == id.uuidString || exists("inserted-", id)
     }
 
     static func claim(_ id: UUID) -> Bool {
-        guard !wasInserted(id), let url = file("inserted-", id) else { return false }
-        do { try Data().write(to: url, options: .withoutOverwriting) }
-        catch { return false }
+        guard !wasInserted(id), let url = file("inserted-", id),
+              (try? Data().write(to: url, options: .withoutOverwriting)) != nil else { return false }
         UserDefaults.standard.set(id.uuidString, forKey: "lastInsertedVoice")
         return true
     }
@@ -2911,76 +2539,45 @@ private enum VoiceDelivery {
         }
     }
 
-    struct ArmedOrigin: Codable {
-        let launchID: UUID
-        let document: UUID?
-        let issued: Date
-        let expires: Date
-    }
+    struct ArmedOrigin: Codable { let launchID: UUID; let document: UUID?; let issued, expires: Date }
 
     static func saveArmedOrigin(launchID: UUID, document: UUID, lifetime: TimeInterval = 90) throws {
         guard let url = file("armed-origin-", launchID) else { throw CocoaError(.fileWriteNoPermission) }
         let now = Date()
-        let origin = ArmedOrigin(launchID: launchID, document: document, issued: now, expires: now.addingTimeInterval(lifetime))
-        try encoder.encode(origin).write(to: url, options: .atomic)
+        try encoder.encode(ArmedOrigin(launchID: launchID, document: document, issued: now, expires: now.addingTimeInterval(lifetime))).write(to: url, options: .atomic)
     }
 
     static func armedOrigin(for launchID: UUID) -> ArmedOrigin? {
-        guard let url = file("armed-origin-", launchID),
-              let data = try? Data(contentsOf: url),
+        guard let url = file("armed-origin-", launchID), let data = try? Data(contentsOf: url),
               let origin = try? decoder.decode(ArmedOrigin.self, from: data),
               origin.launchID == launchID, origin.expires > Date() else { return nil }
         return origin
     }
 
-    static func clearArmedOrigin(_ launchID: UUID) {
-        guard let url = file("armed-origin-", launchID) else { return }
-        try? FileManager.default.removeItem(at: url)
-    }
-
-    static func markCancelled(_ recording: UUID) {
-        guard let url = file("cancelled-", recording) else { return }
-        try? Data().write(to: url, options: .atomic)
-    }
-
-    static func wasCancelled(_ recording: UUID) -> Bool {
-        file("cancelled-", recording).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
-    }
+    static func clearArmedOrigin(_ launchID: UUID) { if let url = file("armed-origin-", launchID) { try? FileManager.default.removeItem(at: url) } }
+    static func markCancelled(_ recording: UUID) { if let url = file("cancelled-", recording) { try? Data().write(to: url, options: .atomic) } }
+    static func wasCancelled(_ recording: UUID) -> Bool { exists("cancelled-", recording) }
 }
 
 extension KeyboardController: UIGestureRecognizerDelegate {
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        composition.spelling.isEmpty
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
-    }
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool { composition.spelling.isEmpty }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool { true }
 }
 
 /// Personal phrases live in the keyboard's own container.
 final class PhraseBook {
     private let defaults: UserDefaults
     private let key = "personalPhrases"
-
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-
     var entries: [String] { defaults.stringArray(forKey: key) ?? [] }
-
     func add(_ text: String) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         defaults.set([text] + entries.filter { $0 != text }, forKey: key)
     }
-
-    func remove(_ text: String) {
-        defaults.set(entries.filter { $0 != text }, forKey: key)
-    }
+    func remove(_ text: String) { defaults.set(entries.filter { $0 != text }, forKey: key) }
 }
 
-private final class SymbolFlick: UISwipeGestureRecognizer {
-    var symbol: Character?
-}
+private final class SymbolFlick: UISwipeGestureRecognizer { var symbol: Character? }
 
 private class PreviewKeyButton: UIButton {
     enum PreviewState { case pressed, released, cancelled }
@@ -2997,10 +2594,7 @@ private class PreviewKeyButton: UIButton {
     override func continueTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let tracking = super.continueTracking(touch, with: event)
         let inside = tracking && bounds.contains(touch.location(in: self))
-        if touchIsInside != inside {
-            touchIsInside = inside
-            updatePreview?(self, inside ? .pressed : .cancelled)
-        }
+        if touchIsInside != inside { touchIsInside = inside; updatePreview?(self, inside ? .pressed : .cancelled) }
         return tracking
     }
 
@@ -3012,32 +2606,23 @@ private class PreviewKeyButton: UIButton {
     }
 
     override func cancelTracking(with event: UIEvent?) {
-        updatePreview?(self, .cancelled)
-        touchIsInside = false
-        super.cancelTracking(with: event)
+        updatePreview?(self, .cancelled); touchIsInside = false; super.cancelTracking(with: event)
     }
 }
 
 private final class KeyPressPreview: UIView {
     private let silhouette = CAShapeLayer()
-    private let glyph = UILabel()
+    private let glyph = UILabel.make(font: .systemFont(ofSize: 22), color: .label, align: .center, scale: 0.75)
     private weak var source: UIButton?
     private var shownAt: CFTimeInterval = 0
     private var dismissal: Task<Void, Never>?
 
     init() {
         super.init(frame: .zero)
-        isUserInteractionEnabled = false
-        accessibilityElementsHidden = true
+        isUserInteractionEnabled = false; accessibilityElementsHidden = true
         layer.addSublayer(silhouette)
-        silhouette.shadowColor = UIColor.black.cgColor
-        silhouette.shadowOpacity = 0.24
-        silhouette.shadowRadius = 4
-        silhouette.shadowOffset = CGSize(width: 0, height: 2)
-        glyph.textAlignment = .center
-        glyph.textColor = .label
-        glyph.adjustsFontSizeToFitWidth = true
-        glyph.minimumScaleFactor = 0.75
+        silhouette.shadowColor = UIColor.black.cgColor; silhouette.shadowOpacity = 0.24
+        silhouette.shadowRadius = 4; silhouette.shadowOffset = CGSize(width: 0, height: 2)
         addSubview(glyph)
     }
 
@@ -3050,22 +2635,15 @@ private final class KeyPressPreview: UIView {
         guard cap.width > 0, cap.height > 0, width > 0, height > 0 else { return }
         let left = min(max(cap.midX - width / 2, container.bounds.minX + 4), container.bounds.maxX - width - 4)
         let top = cap.minY - height
-        let frame = CGRect(x: min(left, cap.minX), y: top, width: max(left + width, cap.maxX) - min(left, cap.minX),
-                           height: cap.maxY - top)
+        let frame = CGRect(x: min(left, cap.minX), y: top, width: max(left + width, cap.maxX) - min(left, cap.minX), height: cap.maxY - top)
 
         dismiss()
-        source = key
-        shownAt = CACurrentMediaTime()
-        self.frame = frame
+        source = key; shownAt = CACurrentMediaTime(); self.frame = frame
         let bubble = CGRect(x: left - frame.minX, y: 0, width: width, height: max(1, height - 5))
-        let stem = cap.offsetBy(dx: -frame.minX, dy: -frame.minY)
-        let path = Self.outline(bubble: bubble, stem: stem)
-        silhouette.path = path.cgPath
-        silhouette.shadowPath = path.cgPath
-        silhouette.fillColor = (container.traitCollection.userInterfaceStyle == .dark
-            ? UIColor(white: 0.38, alpha: 1) : .white).cgColor
-        glyph.font = font.withSize(min(42, font.pointSize * 1.5))
-        glyph.text = title
+        let path = Self.outline(bubble: bubble, stem: cap.offsetBy(dx: -frame.minX, dy: -frame.minY))
+        silhouette.path = path.cgPath; silhouette.shadowPath = path.cgPath
+        silhouette.fillColor = (container.traitCollection.userInterfaceStyle == .dark ? UIColor(white: 0.38, alpha: 1) : .white).cgColor
+        glyph.font = font.withSize(min(42, font.pointSize * 1.5)); glyph.text = title
         glyph.frame = bubble.insetBy(dx: 4, dy: 0)
         container.addSubview(self)
     }
@@ -3077,25 +2655,13 @@ private final class KeyPressPreview: UIView {
         guard remaining > 0 else { dismiss(); return }
         dismissal = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
-            guard !Task.isCancelled else { return }
-            self?.dismiss()
+            if !Task.isCancelled { self?.dismiss() }
         }
     }
 
-    func cancel(_ key: UIButton) {
-        if source === key { dismiss() }
-    }
-
-    func cancelTracking() {
-        if dismissal == nil { dismiss() }
-    }
-
-    func dismiss() {
-        dismissal?.cancel()
-        dismissal = nil
-        source = nil
-        removeFromSuperview()
-    }
+    func cancel(_ key: UIButton) { if source === key { dismiss() } }
+    func cancelTracking() { if dismissal == nil { dismiss() } }
+    func dismiss() { dismissal?.cancel(); dismissal = nil; source = nil; removeFromSuperview() }
 
     private static func outline(bubble: CGRect, stem: CGRect) -> UIBezierPath {
         let radius = min(9, bubble.height / 2, stem.width / 2, stem.height / 2)
@@ -3106,16 +2672,14 @@ private final class KeyPressPreview: UIView {
         path.addQuadCurve(to: CGPoint(x: bubble.maxX, y: radius), controlPoint: CGPoint(x: bubble.maxX, y: 0))
         path.addLine(to: CGPoint(x: bubble.maxX, y: bubble.maxY - shoulder))
         path.addCurve(to: CGPoint(x: stem.maxX, y: stem.minY + shoulder),
-                      controlPoint1: CGPoint(x: bubble.maxX, y: bubble.maxY),
-                      controlPoint2: CGPoint(x: stem.maxX, y: stem.minY))
+                      controlPoint1: CGPoint(x: bubble.maxX, y: bubble.maxY), controlPoint2: CGPoint(x: stem.maxX, y: stem.minY))
         path.addLine(to: CGPoint(x: stem.maxX, y: stem.maxY - radius))
         path.addQuadCurve(to: CGPoint(x: stem.maxX - radius, y: stem.maxY), controlPoint: CGPoint(x: stem.maxX, y: stem.maxY))
         path.addLine(to: CGPoint(x: stem.minX + radius, y: stem.maxY))
         path.addQuadCurve(to: CGPoint(x: stem.minX, y: stem.maxY - radius), controlPoint: CGPoint(x: stem.minX, y: stem.maxY))
         path.addLine(to: CGPoint(x: stem.minX, y: stem.minY + shoulder))
         path.addCurve(to: CGPoint(x: bubble.minX, y: bubble.maxY - shoulder),
-                      controlPoint1: CGPoint(x: stem.minX, y: stem.minY),
-                      controlPoint2: CGPoint(x: bubble.minX, y: bubble.maxY))
+                      controlPoint1: CGPoint(x: stem.minX, y: stem.minY), controlPoint2: CGPoint(x: bubble.minX, y: bubble.maxY))
         path.addLine(to: CGPoint(x: bubble.minX, y: radius))
         path.addQuadCurve(to: CGPoint(x: bubble.minX + radius, y: 0), controlPoint: CGPoint(x: bubble.minX, y: 0))
         path.close()
@@ -3127,20 +2691,12 @@ private final class LetterButton: PreviewKeyButton {
     var code: Character?
     private var neighbourPoint: CGPoint?
 
-    func takeNeighbourPoint() -> CGPoint? {
-        defer { neighbourPoint = nil }
-        return neighbourPoint
-    }
-
-    override func cancelTracking(with event: UIEvent?) {
-        neighbourPoint = nil
-        super.cancelTracking(with: event)
-    }
+    func takeNeighbourPoint() -> CGPoint? { defer { neighbourPoint = nil }; return neighbourPoint }
+    override func cancelTracking(with event: UIEvent?) { neighbourPoint = nil; super.cancelTracking(with: event) }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
         let point = touch.location(in: self)
-        let xMargin = min(10, bounds.width * 0.2)
-        let yMargin = min(9, bounds.height * 0.2)
+        let xMargin = min(10, bounds.width * 0.2), yMargin = min(9, bounds.height * 0.2)
         // Project through the closest edge only. The real layout accounts for staggered
         // rows, wide nine-key buttons, landscape size, and adjacent non-letter controls.
         let edges: [(distance: CGFloat, beyond: CGPoint)] = [
@@ -3149,8 +2705,7 @@ private final class LetterButton: PreviewKeyButton {
             (point.y / yMargin, CGPoint(x: point.x, y: bounds.minY - 2)),
             ((bounds.maxY - point.y) / yMargin, CGPoint(x: point.x, y: bounds.maxY + 2))
         ]
-        let closest = edges.min { $0.distance < $1.distance }
-        neighbourPoint = closest.flatMap { $0.distance < 1 ? $0.beyond : nil }
+        neighbourPoint = edges.min { $0.distance < $1.distance }.flatMap { $0.distance < 1 ? $0.beyond : nil }
         return super.beginTracking(touch, with: event)
     }
 }

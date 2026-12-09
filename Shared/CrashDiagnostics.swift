@@ -62,21 +62,22 @@ enum CrashDiagnostics {
                 headerBytes = ptr
                 headerLength = utf8.count
             }
-            let bt = UnsafeMutablePointer<UnsafeMutableRawPointer?>.allocate(capacity: Int(backtraceCapacity))
-            bt.initialize(repeating: nil, count: Int(backtraceCapacity))
-            backtraceBuffer = bt
+            backtraceBuffer = alloc(Int(backtraceCapacity), repeating: nil)
+            epochBuffer = alloc(epochCapacity, repeating: 0)
+        }
 
-            let ep = UnsafeMutablePointer<UInt8>.allocate(capacity: epochCapacity)
-            ep.initialize(repeating: 0, count: epochCapacity)
-            epochBuffer = ep
+        private func alloc<T>(_ count: Int, repeating value: T) -> UnsafeMutablePointer<T> {
+            let ptr = UnsafeMutablePointer<T>.allocate(capacity: count)
+            ptr.initialize(repeating: value, count: count)
+            return ptr
         }
 
         func releaseBuffers() {
-            if let p = signalFilePath { free(p); signalFilePath = nil }
-            if let p = markerFilePath { free(p); markerFilePath = nil }
-            if let p = headerBytes { p.deallocate(); headerBytes = nil; headerLength = 0 }
-            if let p = backtraceBuffer { p.deallocate(); backtraceBuffer = nil }
-            if let p = epochBuffer { p.deallocate(); epochBuffer = nil }
+            signalFilePath.map { free($0) }; signalFilePath = nil
+            markerFilePath.map { free($0) }; markerFilePath = nil
+            headerBytes?.deallocate(); headerBytes = nil; headerLength = 0
+            backtraceBuffer?.deallocate(); backtraceBuffer = nil
+            epochBuffer?.deallocate(); epochBuffer = nil
         }
     }
 
@@ -129,25 +130,19 @@ enum CrashDiagnostics {
 
     /// Marks the current process as actively running (updates `active-<process>.marker`).
     static func markActive() {
-        queue.sync {
-            guard let process = installedProcess else { return }
-            markActiveLocked(for: process)
-        }
+        queue.sync { installedProcess.map { markActiveLocked(for: $0) } }
     }
 
     /// Marks the current process as cleanly inactive/suspended by removing its active marker.
     static func markInactive() {
         queue.sync {
-            guard let process = installedProcess,
-                  let markerURL = markerURL(for: process) else { return }
-            try? FileManager.default.removeItem(at: markerURL)
+            guard let process = installedProcess, let url = markerURL(for: process) else { return }
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
     /// Alias for `markInactive()` when terminating cleanly.
-    static func markCleanExit() {
-        markInactive()
-    }
+    static func markCleanExit() { markInactive() }
 
     /// Subscribes to MetricKit diagnostic payloads on iOS. Safe to call multiple times.
     static func startMetricKit() {
@@ -163,20 +158,13 @@ enum CrashDiagnostics {
     // MARK: - Reading, Clearing & Exporting Reports
 
     /// Returns stored crash and diagnostic reports sorted newest first.
-    static func listReports() -> [CrashReport] {
-        queue.sync {
-            listReportsLocked()
-        }
-    }
+    static func listReports() -> [CrashReport] { queue.sync { listReportsLocked() } }
 
     /// Deletes all persisted crash and MetricKit diagnostic report files while preserving active markers.
     static func clearReports() {
         queue.sync {
             guard let directory = diagnosticsDirectoryURL() else { return }
-            let urls = reportFileURLsLocked(in: directory)
-            for url in urls {
-                try? FileManager.default.removeItem(at: url)
-            }
+            for url in reportFileURLsLocked(in: directory) { try? FileManager.default.removeItem(at: url) }
         }
     }
 
@@ -185,37 +173,29 @@ enum CrashDiagnostics {
     static func exportDiagnosticBundle() -> String {
         let reports = listReports()
         let meta = currentMetadata()
-        let nowString = iso8601String(Date())
-
-        var sections: [String] = []
-        sections.append("""
+        var sections = ["""
         === YaH Diagnostic Bundle ===
-        GeneratedAt: \(nowString)
+        GeneratedAt: \(iso8601String(Date()))
         ActiveProcess: \(queue.sync { installedProcess?.rawValue } ?? "unknown")
         BundleID: \(meta.bundleID)
         AppVersion: \(meta.appVersion) (\(meta.appBuild))
         OSVersion: \(meta.osVersion)
         Architecture: \(currentArchitecture())
         ReportCount: \(reports.count)
-        """)
+        """]
 
         if reports.isEmpty {
             sections.append("=== Crash & Diagnostic Reports ===\n(none)")
         } else {
-            let summaryLines = reports.enumerated().map { index, report in
-                "[\(index + 1)] \(iso8601String(report.date)) | \(report.process) | \(report.kind.rawValue) | \(report.fileName)\n    \(report.summary)"
+            let summaryLines = reports.enumerated().map { index, r in
+                "[\(index + 1)] \(iso8601String(r.date)) | \(r.process) | \(r.kind.rawValue) | \(r.fileName)\n    \(r.summary)"
             }.joined(separator: "\n")
             sections.append("=== Crash & Diagnostic Reports Summary ===\n\(summaryLines)")
 
-            let fullReports = reports.map { report in
+            let fullReports = reports.map { r in
                 let maxChars = 65_536
-                let body: String
-                if report.content.count > maxChars {
-                    body = String(report.content.prefix(maxChars)) + "\n... [truncated]"
-                } else {
-                    body = report.content
-                }
-                return "--- Report: \(report.fileName) (\(report.kind.rawValue), \(report.process)) ---\n\(body)"
+                let body = r.content.count > maxChars ? String(r.content.prefix(maxChars)) + "\n... [truncated]" : r.content
+                return "--- Report: \(r.fileName) (\(r.kind.rawValue), \(r.process)) ---\n\(body)"
             }.joined(separator: "\n\n")
             sections.append("=== Full Report Contents ===\n\(fullReports)")
         }
@@ -232,11 +212,7 @@ enum CrashDiagnostics {
 
     // MARK: - Testing Helpers
 
-    static func configureForTesting(directory: URL?) {
-        queue.sync {
-            customDirectory = directory
-        }
-    }
+    static func configureForTesting(directory: URL?) { queue.sync { customDirectory = directory } }
 
     static func resetForTesting() {
         queue.sync {
@@ -248,9 +224,7 @@ enum CrashDiagnostics {
     // MARK: - Directory & Marker Management
 
     private static func diagnosticsDirectoryURL() -> URL? {
-        if let customDirectory {
-            return customDirectory
-        }
+        if let customDirectory { return customDirectory }
         #if os(iOS)
         if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) {
             return groupURL.appendingPathComponent("Diagnostics", isDirectory: true)
@@ -263,21 +237,19 @@ enum CrashDiagnostics {
 
     private static func ensureDiagnosticsDirectoryLocked() -> URL? {
         guard let directory = diagnosticsDirectoryURL() else { return nil }
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            return directory
-        } catch {
-            return nil
-        }
+        return (try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)) != nil ? directory : nil
+    }
+
+    private static func markerURL(in directory: URL, for process: ProcessRole) -> URL {
+        directory.appendingPathComponent("active-\(process.rawValue).marker")
     }
 
     private static func markerURL(for process: ProcessRole) -> URL? {
-        diagnosticsDirectoryURL()?.appendingPathComponent("active-\(process.rawValue).marker")
+        diagnosticsDirectoryURL().map { markerURL(in: $0, for: process) }
     }
 
     private static func markActiveLocked(for process: ProcessRole) {
         guard let directory = ensureDiagnosticsDirectoryLocked() else { return }
-        let markerURL = directory.appendingPathComponent("active-\(process.rawValue).marker")
         let meta = currentMetadata()
         let payload = MarkerPayload(
             process: process.rawValue,
@@ -290,59 +262,51 @@ enum CrashDiagnostics {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(payload) {
-            try? data.write(to: markerURL, options: .atomic)
+            try? data.write(to: markerURL(in: directory, for: process), options: .atomic)
         }
     }
 
+    private static func writeTextReport(in directory: URL, suffix: String, date: Date, process: ProcessRole, lines: [String]) {
+        var all = lines
+        if let tail = readRecentLogTail(limitBytes: 4096) {
+            all += ["", "RecentLogTail:", tail]
+        }
+        let fileName = "crash-\(fileTimestampString(date))-\(process.rawValue)-\(suffix).txt"
+        try? Data((all.joined(separator: "\n") + "\n").utf8)
+            .write(to: directory.appendingPathComponent(fileName), options: .atomic)
+    }
+
     private static func detectDirtyExitLocked(in directory: URL, for process: ProcessRole) {
-        let markerURL = directory.appendingPathComponent("active-\(process.rawValue).marker")
-        guard FileManager.default.fileExists(atPath: markerURL.path) else { return }
+        let marker = markerURL(in: directory, for: process)
+        guard FileManager.default.fileExists(atPath: marker.path) else { return }
 
         let now = Date()
-        let rawData = try? Data(contentsOf: markerURL)
-        let previous = rawData.flatMap { try? JSONDecoder().decode(MarkerPayload.self, from: $0) }
-        let modDate = (try? markerURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
-        try? FileManager.default.removeItem(at: markerURL)
+        let previous = (try? Data(contentsOf: marker)).flatMap { try? JSONDecoder().decode(MarkerPayload.self, from: $0) }
+        let modDate = try? marker.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        try? FileManager.default.removeItem(at: marker)
 
         let meta = currentMetadata()
         let startedAt = previous?.timestamp ?? modDate.map(iso8601String) ?? "unknown"
-        let prevVersion = previous.map { "\($0.appVersion) (\($0.appBuild))" } ?? "unknown"
-        let prevOS = previous?.osVersion ?? "unknown"
         let prevPID = previous.map { String($0.pid) } ?? "unknown"
-
         let hint: String
         switch process {
-        case .keyboard:
-            hint = "Possible unexpected termination (iOS jetsam/OOM, watchdog kill, or uncaught crash)."
-        case .host:
-            hint = "Possible unexpected termination (crash, watchdog kill, or iOS background termination while active)."
-        case .mac:
-            hint = "Possible unexpected termination (crash or forced kill without clean shutdown)."
+        case .keyboard: hint = "Possible unexpected termination (iOS jetsam/OOM, watchdog kill, or uncaught crash)."
+        case .host: hint = "Possible unexpected termination (crash, watchdog kill, or iOS background termination while active)."
+        case .mac: hint = "Possible unexpected termination (crash or forced kill without clean shutdown)."
         }
 
-        var lines: [String] = [
+        writeTextReport(in: directory, suffix: "dirty-exit", date: now, process: process, lines: [
             "Kind: dirty-exit",
             "Process: \(process.rawValue)",
             "DetectedAt: \(iso8601String(now))",
             "PreviousSessionStartedAt: \(startedAt)",
             "PreviousPID: \(prevPID)",
-            "PreviousVersion: \(prevVersion)",
-            "PreviousOSVersion: \(prevOS)",
+            "PreviousVersion: \(previous.map { "\($0.appVersion) (\($0.appBuild))" } ?? "unknown")",
+            "PreviousOSVersion: \(previous?.osVersion ?? "unknown")",
             "CurrentVersion: \(meta.appVersion) (\(meta.appBuild))",
             "CurrentOSVersion: \(meta.osVersion)",
             "Summary: \(hint)"
-        ]
-
-        if let tail = readRecentLogTail(limitBytes: 4096) {
-            lines.append("")
-            lines.append("RecentLogTail:")
-            lines.append(tail)
-        }
-
-        let fileName = "crash-\(fileTimestampString(now))-\(process.rawValue)-dirty-exit.txt"
-        let reportURL = directory.appendingPathComponent(fileName)
-        let content = lines.joined(separator: "\n") + "\n"
-        try? Data(content.utf8).write(to: reportURL, options: .atomic)
+        ])
 
         #if os(iOS)
         VoiceDebugLog.warning("CrashDiag", "Dirty exit detected for \(process.rawValue) (prevPID=\(prevPID), started=\(startedAt)); \(hint)")
@@ -357,16 +321,12 @@ enum CrashDiagnostics {
     }
 
     private static func recordException(_ exception: NSException) {
-        guard let process = installedProcess,
-              let directory = diagnosticsDirectoryURL() else { return }
+        guard let process = installedProcess, let directory = diagnosticsDirectoryURL() else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let now = Date()
         let meta = currentMetadata()
-        let reason = exception.reason ?? "(none)"
-        let stack = exception.callStackSymbols.joined(separator: "\n")
-
-        var lines: [String] = [
+        writeTextReport(in: directory, suffix: "exception", date: now, process: process, lines: [
             "Kind: exception",
             "Process: \(process.rawValue)",
             "PID: \(getpid())",
@@ -375,26 +335,14 @@ enum CrashDiagnostics {
             "AppVersion: \(meta.appVersion) (\(meta.appBuild))",
             "OSVersion: \(meta.osVersion)",
             "ExceptionName: \(exception.name.rawValue)",
-            "ExceptionReason: \(reason)",
+            "ExceptionReason: \(exception.reason ?? "(none)")",
             "",
             "CallStack:",
-            stack
-        ]
-
-        if let tail = readRecentLogTail(limitBytes: 4096) {
-            lines.append("")
-            lines.append("RecentLogTail:")
-            lines.append(tail)
-        }
-
-        let fileName = "crash-\(fileTimestampString(now))-\(process.rawValue)-exception.txt"
-        let reportURL = directory.appendingPathComponent(fileName)
-        let content = lines.joined(separator: "\n") + "\n"
-        try? Data(content.utf8).write(to: reportURL, options: .atomic)
+            exception.callStackSymbols.joined(separator: "\n")
+        ])
 
         // Remove active marker so the next launch does not emit a duplicate dirty-exit report.
-        let markerURL = directory.appendingPathComponent("active-\(process.rawValue).marker")
-        try? FileManager.default.removeItem(at: markerURL)
+        try? FileManager.default.removeItem(at: markerURL(in: directory, for: process))
 
         // Uncaught Objective-C exceptions subsequently call abort() (SIGABRT).
         // Restore default signal handlers so we do not emit a redundant signal report.
@@ -407,10 +355,7 @@ enum CrashDiagnostics {
         let now = Date()
         let meta = currentMetadata()
         let pid = getpid()
-        let signalFileName = "crash-\(fileTimestampString(now))-\(process.rawValue)-\(pid)-signal.txt"
-        let signalPath = directory.appendingPathComponent(signalFileName).path
-        let markerPath = directory.appendingPathComponent("active-\(process.rawValue).marker").path
-
+        let signalPath = directory.appendingPathComponent("crash-\(fileTimestampString(now))-\(process.rawValue)-\(pid)-signal.txt").path
         let header = """
         Kind: signal
         Process: \(process.rawValue)
@@ -421,32 +366,19 @@ enum CrashDiagnostics {
         OSVersion: \(meta.osVersion)
 
         """
-        signalContext.reset(signalPath: signalPath, markerPath: markerPath, header: header)
+        signalContext.reset(signalPath: signalPath, markerPath: markerURL(in: directory, for: process).path, header: header)
     }
 
-    private static func installSignalHandlersLocked() {
+    private static func setSignalHandlers(_ handler: (@convention(c) (Int32) -> Void)?) {
         var action = sigaction()
-        action.__sigaction_u.__sa_handler = posixSignalHandler
+        action.__sigaction_u.__sa_handler = handler
         sigemptyset(&action.sa_mask)
         action.sa_flags = 0
-
-        for sig in fatalSignals {
-            sigaction(sig, &action, nil)
-        }
+        for sig in fatalSignals { sigaction(sig, &action, nil) }
     }
 
-    private static func restoreDefaultSignalHandlers() {
-        var defaultAction = sigaction()
-        defaultAction.__sigaction_u.__sa_handler = SIG_DFL
-        sigemptyset(&defaultAction.sa_mask)
-        defaultAction.sa_flags = 0
-        sigaction(SIGABRT, &defaultAction, nil)
-        sigaction(SIGSEGV, &defaultAction, nil)
-        sigaction(SIGBUS, &defaultAction, nil)
-        sigaction(SIGILL, &defaultAction, nil)
-        sigaction(SIGFPE, &defaultAction, nil)
-        sigaction(SIGTRAP, &defaultAction, nil)
-    }
+    private static func installSignalHandlersLocked() { setSignalHandlers(posixSignalHandler) }
+    private static func restoreDefaultSignalHandlers() { setSignalHandlers(SIG_DFL) }
 
     private static let posixSignalHandler: @convention(c) (Int32) -> Void = { sig in
         // Restore default handlers immediately so re-entrant faults go straight to the OS.
@@ -555,91 +487,65 @@ enum CrashDiagnostics {
             at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
             options: [.skipsHiddenFiles]
-        ) else {
-            return []
-        }
+        ) else { return [] }
         return urls.filter { url in
             let name = url.lastPathComponent
-            guard !name.hasPrefix("active-"), !name.hasSuffix(".marker") else { return false }
             let ext = url.pathExtension.lowercased()
-            return ext == "txt" || ext == "json"
+            return !name.hasPrefix("active-") && !name.hasSuffix(".marker") && (ext == "txt" || ext == "json")
         }
+    }
+
+    private static func modDate(of url: URL) -> Date? {
+        try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     private static func pruneReportsLocked(in directory: URL) {
         let urls = reportFileURLsLocked(in: directory)
         guard urls.count > maxReportFiles else { return }
-        let sorted = urls.sorted { lhs, rhs in
-            let lDate = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let rDate = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            if lDate != rDate { return lDate > rDate }
-            return lhs.lastPathComponent > rhs.lastPathComponent
+        let sorted = urls.sorted {
+            let lDate = modDate(of: $0) ?? .distantPast
+            let rDate = modDate(of: $1) ?? .distantPast
+            return lDate != rDate ? lDate > rDate : $0.lastPathComponent > $1.lastPathComponent
         }
-        for url in sorted.dropFirst(maxReportFiles) {
-            try? FileManager.default.removeItem(at: url)
-        }
+        for url in sorted.dropFirst(maxReportFiles) { try? FileManager.default.removeItem(at: url) }
     }
 
     private static func listReportsLocked() -> [CrashReport] {
         guard let directory = diagnosticsDirectoryURL() else { return [] }
-        let urls = reportFileURLsLocked(in: directory)
-        let reports: [CrashReport] = urls.compactMap { url in
+        let reports: [CrashReport] = reportFileURLsLocked(in: directory).compactMap { url in
             guard let data = try? Data(contentsOf: url),
-                  let content = String(data: data, encoding: .utf8) else {
-                return nil
-            }
-            let fileName = url.lastPathComponent
-            let modDate = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-            return parseReport(fileName: fileName, content: content, data: data, fallbackDate: modDate)
+                  let content = String(data: data, encoding: .utf8) else { return nil }
+            return parseReport(fileName: url.lastPathComponent, content: content, data: data, fallbackDate: modDate(of: url) ?? Date())
         }
-        return reports.sorted { lhs, rhs in
-            if lhs.date != rhs.date { return lhs.date > rhs.date }
-            return lhs.fileName > rhs.fileName
-        }
+        return reports.sorted { $0.date != $1.date ? $0.date > $1.date : $0.fileName > $1.fileName }
     }
 
     private static func parseReport(fileName: String, content: String, data: Data, fallbackDate: Date) -> CrashReport {
-        let kind: CrashReport.Kind
-        if fileName.hasPrefix("metrickit-") && fileName.hasSuffix(".json") {
-            kind = .metricKit
-        } else if fileName.hasSuffix("-exception.txt") {
-            kind = .exception
-        } else if fileName.hasSuffix("-signal.txt") {
-            kind = .signal
-        } else if fileName.hasSuffix("-dirty-exit.txt") {
-            kind = .dirtyExit
-        } else {
-            kind = .unknown
-        }
+        let kind: CrashReport.Kind =
+            fileName.hasPrefix("metrickit-") && fileName.hasSuffix(".json") ? .metricKit :
+            fileName.hasSuffix("-exception.txt") ? .exception :
+            fileName.hasSuffix("-signal.txt") ? .signal :
+            fileName.hasSuffix("-dirty-exit.txt") ? .dirtyExit : .unknown
 
         if kind == .metricKit {
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            let date = object.flatMap(metricKitDate(from:)) ?? parseFilenameDate(fileName) ?? fallbackDate
-            let summary = object.map(summarizeMetricKitObject) ?? "MetricKit diagnostic payload"
-            let process = object.map(metricKitProcess(from:)) ?? ProcessRole.host.rawValue
             return CrashReport(
-                id: fileName,
-                fileName: fileName,
-                date: date,
-                process: process,
+                id: fileName, fileName: fileName,
+                date: object.flatMap(metricKitDate(from:)) ?? parseFilenameDate(fileName) ?? fallbackDate,
+                process: object.map(metricKitProcess(from:)) ?? ProcessRole.host.rawValue,
                 kind: .metricKit,
-                summary: summary,
+                summary: object.map(summarizeMetricKitObject) ?? "MetricKit diagnostic payload",
                 content: content
             )
         }
 
         let fields = parseHeaderFields(content)
-        let process = fields["Process"] ?? inferProcessFromFilename(fileName)
-        let date = parseReportDate(fields: fields, fileName: fileName, fallback: fallbackDate)
-        let summary = buildTextSummary(kind: kind, fields: fields, process: process)
-
+        let process = fields["Process"] ?? ProcessRole.allCases.first { fileName.contains("-\($0.rawValue)-") }?.rawValue ?? "unknown"
         return CrashReport(
-            id: fileName,
-            fileName: fileName,
-            date: date,
-            process: process,
-            kind: kind,
-            summary: summary,
+            id: fileName, fileName: fileName,
+            date: parseReportDate(fields: fields, fileName: fileName, fallback: fallbackDate),
+            process: process, kind: kind,
+            summary: buildTextSummary(kind: kind, fields: fields, process: process),
             content: content
         )
     }
@@ -651,18 +557,9 @@ enum CrashDiagnostics {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces)
             let value = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
-            if !key.isEmpty && result[key] == nil {
-                result[key] = value
-            }
+            if !key.isEmpty && result[key] == nil { result[key] = value }
         }
         return result
-    }
-
-    private static func inferProcessFromFilename(_ fileName: String) -> String {
-        for role in ProcessRole.allCases where fileName.contains("-\(role.rawValue)-") {
-            return role.rawValue
-        }
-        return "unknown"
     }
 
     private static func parseReportDate(fields: [String: String], fileName: String, fallback: Date) -> Date {
@@ -670,9 +567,7 @@ enum CrashDiagnostics {
             return Date(timeIntervalSince1970: epoch)
         }
         for key in ["Timestamp", "DetectedAt", "InstalledAt"] {
-            if let str = fields[key], let date = parseISO8601(str) {
-                return date
-            }
+            if let str = fields[key], let date = parseISO8601(str) { return date }
         }
         return parseFilenameDate(fileName) ?? fallback
     }
@@ -683,15 +578,10 @@ enum CrashDiagnostics {
             let name = fields["ExceptionName"] ?? "NSException"
             let reason = fields["ExceptionReason"] ?? ""
             return reason.isEmpty ? name : "\(name): \(reason)"
-        case .signal:
-            let sig = fields["Signal"] ?? "Fatal signal"
-            return "Signal \(sig) in \(process)"
-        case .dirtyExit:
-            return fields["Summary"] ?? "Unexpected termination (possible crash, watchdog, or jetsam/OOM)"
-        case .metricKit:
-            return "MetricKit diagnostic payload"
-        case .unknown:
-            return fields["Summary"] ?? "Diagnostic report"
+        case .signal: return "Signal \(fields["Signal"] ?? "Fatal signal") in \(process)"
+        case .dirtyExit: return fields["Summary"] ?? "Unexpected termination (possible crash, watchdog, or jetsam/OOM)"
+        case .metricKit: return "MetricKit diagnostic payload"
+        case .unknown: return fields["Summary"] ?? "Diagnostic report"
         }
     }
 
@@ -703,34 +593,27 @@ enum CrashDiagnostics {
     }
 
     private static func summarizeMetricKitObject(_ object: [String: Any]) -> String {
-        let buckets: [(key: String, label: String)] = [
-            ("crashDiagnostics", "crash"),
-            ("hangDiagnostics", "hang"),
-            ("cpuExceptionDiagnostics", "cpu"),
-            ("diskWriteExceptionDiagnostics", "diskWrite"),
+        let buckets = [
+            ("crashDiagnostics", "crash"), ("hangDiagnostics", "hang"),
+            ("cpuExceptionDiagnostics", "cpu"), ("diskWriteExceptionDiagnostics", "diskWrite"),
             ("appLaunchDiagnostics", "launch")
         ]
-        var parts: [String] = []
-        for bucket in buckets {
-            if let items = object[bucket.key] as? [Any], !items.isEmpty {
-                parts.append("\(items.count) \(bucket.label)")
-            }
+        let parts: [String] = buckets.compactMap { key, label in
+            guard let items = object[key] as? [Any], !items.isEmpty else { return nil }
+            return "\(items.count) \(label)"
         }
         return parts.isEmpty ? "MetricKit diagnostic payload" : "MetricKit: " + parts.joined(separator: ", ")
     }
 
     private static func metricKitDate(from object: [String: Any]) -> Date? {
         for key in ["timeStampEnd", "timeStampBegin"] {
-            if let str = object[key] as? String, let date = parseISO8601(str) {
-                return date
-            }
+            if let str = object[key] as? String, let date = parseISO8601(str) { return date }
         }
         return nil
     }
 
     private static func metricKitProcess(from object: [String: Any]) -> String {
-        let meta = object["metaData"] as? [String: Any]
-        if let bundle = meta?["bundleIdentifier"] as? String {
+        if let bundle = (object["metaData"] as? [String: Any])?["bundleIdentifier"] as? String {
             if bundle.contains(".keyboard") { return ProcessRole.keyboard.rawValue }
             if bundle.contains(".inputmethod.") { return ProcessRole.mac.rawValue }
         }
@@ -739,20 +622,14 @@ enum CrashDiagnostics {
 
     // MARK: - Metadata & Formatting Helpers
 
-    private struct AppMetadata {
-        let bundleID: String
-        let appVersion: String
-        let appBuild: String
-        let osVersion: String
-    }
-
-    private static func currentMetadata() -> AppMetadata {
+    private static func currentMetadata() -> (bundleID: String, appVersion: String, appBuild: String, osVersion: String) {
         let info = Bundle.main.infoDictionary
-        let bundleID = Bundle.main.bundleIdentifier ?? "unknown"
-        let appVersion = (info?["CFBundleShortVersionString"] as? String) ?? "0"
-        let appBuild = (info?["CFBundleVersion"] as? String) ?? "0"
-        let osVersion = ProcessInfo.processInfo.operatingSystemVersionString
-        return AppMetadata(bundleID: bundleID, appVersion: appVersion, appBuild: appBuild, osVersion: osVersion)
+        return (
+            Bundle.main.bundleIdentifier ?? "unknown",
+            (info?["CFBundleShortVersionString"] as? String) ?? "0",
+            (info?["CFBundleVersion"] as? String) ?? "0",
+            ProcessInfo.processInfo.operatingSystemVersionString
+        )
     }
 
     private static func currentArchitecture() -> String {
@@ -767,77 +644,61 @@ enum CrashDiagnostics {
 
     private static let formatterLock = NSLock()
     private static let iso8601FractionalFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
     }()
     private static let iso8601PlainFormatter: ISO8601DateFormatter = {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        return formatter
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
     }()
     private static let fileTimestampFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMdd-HHmmss-SSS"
-        return formatter
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        return f
     }()
 
     private static func readRecentLogTail(limitBytes: Int) -> String? {
         #if os(iOS)
         guard limitBytes > 0,
-              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier) else {
-            return nil
-        }
-        let logURL = container.appendingPathComponent("voice-debug.log")
-        guard let handle = try? FileHandle(forReadingFrom: logURL) else { return nil }
+              let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier),
+              let handle = try? FileHandle(forReadingFrom: container.appendingPathComponent("voice-debug.log")) else { return nil }
         defer { try? handle.close() }
         guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else { return nil }
         let limit = UInt64(limitBytes)
         let truncated = fileSize > limit
-        let offset = truncated ? fileSize - limit : 0
         do {
-            try handle.seek(toOffset: offset)
+            try handle.seek(toOffset: truncated ? fileSize - limit : 0)
             guard let data = try handle.readToEnd(), !data.isEmpty else { return nil }
             var text = String(decoding: data, as: UTF8.self)
-            if truncated, let newline = text.firstIndex(of: "\n") {
-                text = String(text[text.index(after: newline)...])
-            }
+            if truncated, let newline = text.firstIndex(of: "\n") { text = String(text[text.index(after: newline)...]) }
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
-        } catch {
-            return nil
-        }
+        } catch { return nil }
         #else
         return nil
         #endif
     }
 
     private static func iso8601String(_ date: Date) -> String {
-        formatterLock.lock()
-        defer { formatterLock.unlock() }
-        return iso8601FractionalFormatter.string(from: date)
+        formatterLock.withLock { iso8601FractionalFormatter.string(from: date) }
     }
 
     private static func parseISO8601(_ value: String) -> Date? {
-        formatterLock.lock()
-        defer { formatterLock.unlock() }
-        return iso8601FractionalFormatter.date(from: value) ?? iso8601PlainFormatter.date(from: value)
+        formatterLock.withLock { iso8601FractionalFormatter.date(from: value) ?? iso8601PlainFormatter.date(from: value) }
     }
 
     private static func fileTimestampString(_ date: Date) -> String {
-        formatterLock.lock()
-        defer { formatterLock.unlock() }
-        return fileTimestampFormatter.string(from: date)
+        formatterLock.withLock { fileTimestampFormatter.string(from: date) }
     }
 
     private static func parseFilenameDate(_ fileName: String) -> Date? {
         let parts = fileName.split(separator: "-")
         guard parts.count >= 4 else { return nil }
         let candidate = "\(parts[1])-\(parts[2])-\(parts[3])"
-        formatterLock.lock()
-        defer { formatterLock.unlock() }
-        return fileTimestampFormatter.date(from: candidate)
+        return formatterLock.withLock { fileTimestampFormatter.date(from: candidate) }
     }
 }

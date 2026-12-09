@@ -219,23 +219,10 @@ private final class KeyboardOrbWaveformView: UIView {
         guard bounds.width > 1, bounds.height > 1, let context = UIGraphicsGetCurrentContext() else { return }
         let finishing = mode == .finishing
 
-        let pillSize = CGSize(
-            width: max(0, min(220, (bounds.width - 44) / 1.067)),
-            height: max(0, min(84, (bounds.height - 25) / 1.067))
-        )
-        let baseRect = CGRect(
-            x: center.x - pillSize.width / 2,
-            y: center.y - pillSize.height / 2,
-            width: pillSize.width,
-            height: pillSize.height
-        )
-        let pulse = coreScale
-        let coreRect = CGRect(
-            x: center.x - baseRect.width * pulse / 2,
-            y: center.y - baseRect.height * pulse / 2,
-            width: baseRect.width * pulse,
-            height: baseRect.height * pulse
-        )
+        let pillSize = CGSize(width: max(0, min(220, (bounds.width - 44) / 1.067)),
+                              height: max(0, min(84, (bounds.height - 25) / 1.067)))
+        let coreRect = CGRect(x: center.x - pillSize.width * coreScale / 2, y: center.y - pillSize.height * coreScale / 2,
+                              width: pillSize.width * coreScale, height: pillSize.height * coreScale)
 
         if !finishing, displayLink != nil {
             context.saveGState()
@@ -245,10 +232,9 @@ private final class KeyboardOrbWaveformView: UIView {
                 let progress = (ripplePhase + CGFloat(ring) / 3).truncatingRemainder(dividingBy: 1)
                 let expansion = 5 + progress * 16
                 let rippleRect = coreRect.insetBy(dx: -expansion, dy: -expansion * 0.55)
-                let alpha = (0.20 + energy * 0.22) * (1 - progress)
-                let cornerRadius = min(rippleRect.width, rippleRect.height) / 2
-                context.setAlpha(alpha)
-                context.addPath(CGPath(roundedRect: rippleRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil))
+                let r = min(rippleRect.width, rippleRect.height) / 2
+                context.setAlpha((0.20 + energy * 0.22) * (1 - progress))
+                context.addPath(CGPath(roundedRect: rippleRect, cornerWidth: r, cornerHeight: r, transform: nil))
                 context.strokePath()
             }
             context.restoreGState()
@@ -259,22 +245,16 @@ private final class KeyboardOrbWaveformView: UIView {
         context.addPath(CGPath(roundedRect: coreRect, cornerWidth: coreCorner, cornerHeight: coreCorner, transform: nil))
         context.fillPath()
 
-        if finishing {
-            drawLoadingRing(in: context, at: center, radius: 12)
-            return
-        }
+        if finishing { drawLoadingRing(in: context, at: center, radius: 12); return }
 
-        let iconRect = CGRect(x: center.x - 51, y: center.y - 13, width: 26, height: 26)
-        cachedMicImage?.draw(in: iconRect)
+        cachedMicImage?.draw(in: CGRect(x: center.x - 51, y: center.y - 13, width: 26, height: 26))
 
-        let barWidth: CGFloat = 4
-        let pitch: CGFloat = 10
-        let startX = center.x - 13
+        let barWidth: CGFloat = 4, pitch: CGFloat = 10, startX = center.x - 13
         let barsPath = CGMutablePath()
         for (index, height) in barHeights.enumerated() {
-            let bar = CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height)
-            let barCorner = min(barWidth, height) / 2
-            barsPath.addRoundedRect(in: bar, cornerWidth: barCorner, cornerHeight: barCorner)
+            let r = min(barWidth, height) / 2
+            barsPath.addRoundedRect(in: CGRect(x: startX + CGFloat(index) * pitch, y: center.y - height / 2, width: barWidth, height: height),
+                                    cornerWidth: r, cornerHeight: r)
         }
         context.saveGState()
         context.setFillColor(Self.pillInkCGColor)
@@ -303,41 +283,27 @@ private final class KeyboardOrbWaveformView: UIView {
 final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
     enum DirectMode: Equatable { case starting, listening, finishing }
     var onCancel: (() -> Void)?
-    var onStop: (() -> Void)?
-    var onEndStandby: (() -> Void)?
     var onPanelTap: (() -> Void)?
-    var onPrimaryAction: (() -> Void)?
 
     private let orbView = KeyboardOrbWaveformView()
     private let statusLabel = UILabel()
     private let draftLabel = UILabel()
     private let cancelButton = UIButton(type: .system)
-    private let activeContainer = UIView()
     private var directMode: DirectMode?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
 
-        activeContainer.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(activeContainer)
-
-        orbView.translatesAutoresizingMaskIntoConstraints = false
-        activeContainer.addSubview(orbView)
-
-        statusLabel.font = .systemFont(ofSize: 14, weight: .regular)
+        statusLabel.font = .systemFont(ofSize: 14)
         statusLabel.textColor = .secondaryLabel
         statusLabel.textAlignment = .center
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-        activeContainer.addSubview(statusLabel)
 
         draftLabel.font = .preferredFont(forTextStyle: .footnote)
         draftLabel.textColor = .label
         draftLabel.numberOfLines = 1
         draftLabel.lineBreakMode = .byTruncatingHead
         draftLabel.textAlignment = .center
-        draftLabel.translatesAutoresizingMaskIntoConstraints = false
-        activeContainer.addSubview(draftLabel)
 
         var cancelConfig = UIButton.Configuration.filled()
         cancelConfig.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
@@ -346,38 +312,36 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         cancelConfig.baseForegroundColor = .secondaryLabel
         cancelButton.configuration = cancelConfig
         cancelButton.accessibilityIdentifier = "voice-panel-cancel"
-        cancelButton.translatesAutoresizingMaskIntoConstraints = false
         cancelButton.addAction(UIAction { [weak self] _ in self?.onCancel?() }, for: .touchUpInside)
-        activeContainer.addSubview(cancelButton)
+
+        for view in [orbView, statusLabel, draftLabel, cancelButton] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(view)
+        }
 
         let preferredOrbSize = orbView.widthAnchor.constraint(equalToConstant: 220)
         preferredOrbSize.priority = .defaultHigh
         NSLayoutConstraint.activate([
-            activeContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
-            activeContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
-            activeContainer.topAnchor.constraint(equalTo: topAnchor),
-            activeContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
-
-            cancelButton.topAnchor.constraint(equalTo: activeContainer.topAnchor, constant: 10),
-            cancelButton.trailingAnchor.constraint(equalTo: activeContainer.trailingAnchor, constant: -12),
+            cancelButton.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+            cancelButton.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             cancelButton.widthAnchor.constraint(equalToConstant: 30),
             cancelButton.heightAnchor.constraint(equalToConstant: 30),
 
-            draftLabel.topAnchor.constraint(equalTo: activeContainer.topAnchor, constant: 12),
-            draftLabel.leadingAnchor.constraint(equalTo: activeContainer.leadingAnchor, constant: 48),
-            draftLabel.trailingAnchor.constraint(equalTo: activeContainer.trailingAnchor, constant: -48),
+            draftLabel.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+            draftLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 48),
+            draftLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -48),
 
-            orbView.centerXAnchor.constraint(equalTo: activeContainer.centerXAnchor),
-            orbView.centerYAnchor.constraint(equalTo: activeContainer.centerYAnchor, constant: -8),
+            orbView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            orbView.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -8),
             orbView.topAnchor.constraint(greaterThanOrEqualTo: draftLabel.bottomAnchor, constant: 2),
-            orbView.widthAnchor.constraint(lessThanOrEqualTo: activeContainer.widthAnchor, constant: -24),
+            orbView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -24),
             orbView.heightAnchor.constraint(equalToConstant: 88),
             preferredOrbSize,
 
             statusLabel.topAnchor.constraint(equalTo: orbView.bottomAnchor, constant: 4),
-            statusLabel.bottomAnchor.constraint(lessThanOrEqualTo: activeContainer.bottomAnchor, constant: -8),
-            statusLabel.leadingAnchor.constraint(equalTo: activeContainer.leadingAnchor, constant: 16),
-            statusLabel.trailingAnchor.constraint(equalTo: activeContainer.trailingAnchor, constant: -16)
+            statusLabel.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -8),
+            statusLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            statusLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16)
         ])
 
         let tap = UITapGestureRecognizer(target: self, action: #selector(handlePanelTap))
@@ -399,37 +363,29 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
         orbView.update(levels: [], mode: .idle)
     }
 
-    func renderDirect(title: String, message: String, levels: [Float], mode: DirectMode, actionTitle: String?) {
+    func renderDirect(title: String, message: String, levels: [Float], mode: DirectMode) {
         directMode = mode
         statusLabel.text = title
         let trimmed = message.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         draftLabel.text = trimmed
         draftLabel.isHidden = trimmed.isEmpty
         cancelButton.isHidden = mode == .finishing
-        cancelButton.isEnabled = mode == .listening || mode == .starting
+        cancelButton.isEnabled = mode != .finishing
 
-        let orbMode: KeyboardOrbWaveformView.Mode
-        switch mode {
-        case .listening: orbMode = .listening
-        case .starting: orbMode = .starting
-        case .finishing: orbMode = .finishing
+        let orbMode: KeyboardOrbWaveformView.Mode = switch mode {
+        case .listening: .listening
+        case .starting: .starting
+        case .finishing: .finishing
         }
         orbView.update(levels: levels, mode: orbMode)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard directMode == .listening else { return false }
-        var touchedView = touch.view
-        while let current = touchedView {
-            if current is UIButton { return false }
-            if current === self { break }
-            touchedView = current.superview
-        }
-        return true
+        return sequence(first: touch.view, next: { $0 === self ? nil : $0?.superview }).allSatisfy { !($0 is UIButton) }
     }
 
     @objc private func handlePanelTap() {
-        guard directMode == .listening else { return }
-        onPanelTap?()
+        if directMode == .listening { onPanelTap?() }
     }
 }

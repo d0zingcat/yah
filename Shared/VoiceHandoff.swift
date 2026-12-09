@@ -17,8 +17,7 @@ struct VoiceHandoff: Codable {
     static let urlScheme = "dev.d0zingcat.yah.voice"
 
     static func ownsBundleIdentifier(_ identifier: String) -> Bool {
-        identifier == "dev.d0zingcat.yah" || identifier.hasPrefix("dev.d0zingcat.yah.")
-            || identifier.hasPrefix("local.yah.")
+        identifier == "dev.d0zingcat.yah" || identifier.hasPrefix("dev.d0zingcat.yah.") || identifier.hasPrefix("local.yah.")
     }
 
     let id: UUID
@@ -37,9 +36,7 @@ struct VoiceHandoff: Codable {
         return ticket
     }
 
-    static func issueKeyboardTicket() throws {
-        try Store.writeData(Data(UUID().uuidString.utf8), to: .ticket)
-    }
+    static func issueKeyboardTicket() throws { try Store.writeData(Data(UUID().uuidString.utf8), to: .ticket) }
 
     @MainActor static func acceptKeyboardLink(_ url: URL) -> Bool {
         guard url.scheme == urlScheme, ["start", "standby", "resume"].contains(url.host),
@@ -62,14 +59,11 @@ struct VoiceHandoff: Codable {
     }
 
     static func pending() -> VoiceHandoff? {
-        guard let item = Store.read(Self.self, .transcript), item.expires > Date() else { return nil }
-        return item
+        Store.readValid(Self.self, .transcript) { $0.expires > Date() }
     }
 
     static func pending(for recording: UUID) -> VoiceHandoff? {
-        guard let item = Store.read(Self.self, .results, resultID: recording),
-              item.recordingID == recording, item.expires > Date() else { return nil }
-        return item
+        Store.readValid(Self.self, .results, resultID: recording) { $0.recordingID == recording && $0.expires > Date() }
     }
 
     // Only the containing app clears the shared file. The keyboard reads it.
@@ -115,9 +109,7 @@ extension VoiceHandoff {
     }
 
     static func activeRecording() -> Recording? {
-        guard let recording = Store.read(Recording.self, .recording),
-              (0..<5).contains(Date().timeIntervalSince(recording.updated)) else { return nil }
-        return recording
+        Store.readValid(Recording.self, .recording) { (0..<5).contains(Date().timeIntervalSince($0.updated)) }
     }
 
     static func preview(for recording: UUID) -> Preview? {
@@ -137,8 +129,7 @@ extension VoiceHandoff {
     }
 
     static func recovery() -> Recovery? {
-        guard let job = Store.read(Recovery.self, .recovery), job.expires > Date() else { return nil }
-        return job
+        Store.readValid(Recovery.self, .recovery) { $0.expires > Date() }
     }
 
     static func clearRecovery(_ id: UUID) {
@@ -182,10 +173,7 @@ enum VoicePrompt {
 
 extension VoiceHandoff {
     static let stateNotification = "local.yah.voice.state"
-
-    static func notifyStateChanged() {
-        notify_post(stateNotification)
-    }
+    static func notifyStateChanged() { notify_post(stateNotification) }
 
     struct Standby: Codable {
         let id: UUID
@@ -194,32 +182,20 @@ extension VoiceHandoff {
         var signal: String { "local.yah.voice.control." + id.uuidString }
     }
 
-    private struct Start: Codable {
-        let session: UUID
-        let recording: UUID
-        let issued: Date
-    }
-
-    private struct Failure: Codable {
-        let id: UUID
-        let message: String
-        let expires: Date
-    }
+    private struct Start: Codable { let session, recording: UUID; let issued: Date }
+    private struct Failure: Codable { let id: UUID; let message: String; let expires: Date }
 
     static let startRequestLifetime: TimeInterval = 6
 
     static func standby() -> Standby? {
-        guard let value = Store.read(Standby.self, .standby), value.expires > Date(),
-              (0..<5).contains(Date().timeIntervalSince(value.updated)) else { return nil }
-        return value
+        Store.readValid(Standby.self, .standby) {
+            $0.expires > Date() && (0..<5).contains(Date().timeIntervalSince($0.updated))
+        }
     }
 
     static func publishStandby(_ value: Standby, notify: Bool = false) throws {
         try Store.write(value, .standby)
-        if notify {
-            notifyStateChanged()
-            Store.transition(.standbyPublished)
-        }
+        if notify { notifyStateChanged(); Store.transition(.standbyPublished) }
     }
 
     static func finishStandby(_ session: Standby, startFailure: String? = nil) {
@@ -228,18 +204,16 @@ extension VoiceHandoff {
             if let startFailure, let id = pendingStart(in: session), failure(for: id) == nil {
                 writeFailure(startFailure, for: id)
             }
-            for artifact in [Store.Artifact.standby, .start, .end, .retry, .armed] {
-                try? Store.remove(artifact)
-            }
+            for artifact in [Store.Artifact.standby, .start, .end, .retry, .armed] { try? Store.remove(artifact) }
             return true
         }) ?? false
         if removed { notifyStateChanged() }
     }
 
     static func pendingStart(in session: Standby) -> UUID? {
-        guard let item = Store.read(Start.self, .start), item.session == session.id,
-              (0..<startRequestLifetime).contains(Date().timeIntervalSince(item.issued)) else { return nil }
-        return item.recording
+        Store.readValid(Start.self, .start) {
+            $0.session == session.id && (0..<startRequestLifetime).contains(Date().timeIntervalSince($0.issued))
+        }?.recording
     }
 
     static func requestStart(in session: Standby) throws -> UUID {
@@ -254,24 +228,15 @@ extension VoiceHandoff {
         }
     }
 
-    static func clearStart(_ id: UUID) {
-        removeIfMatching(Start.self, at: .start) { $0.recording == id }
-    }
+    static func clearStart(_ id: UUID) { removeIfMatching(Start.self, at: .start) { $0.recording == id } }
 
-    struct Retry: Codable {
-        let id: UUID
-        let session: UUID
-        let recording: UUID
-        let issued: Date
-    }
+    struct Retry: Codable { let id, session, recording: UUID; let issued: Date }
 
     static func requestRetry(in session: Standby, recording: UUID) throws {
         try Store.withControlLock {
             guard standby()?.id == session.id, recovery()?.recording == recording else { throw CocoaError(.userCancelled) }
-            if let existing = pendingRetry(in: session), existing.recording == recording { return }
-            if let failure = Store.read(Failure.self, .failure), failure.id == recording {
-                try? Store.remove(.failure)
-            }
+            if pendingRetry(in: session)?.recording == recording { return }
+            if Store.read(Failure.self, .failure)?.id == recording { try? Store.remove(.failure) }
             try Store.write(Retry(id: UUID(), session: session.id, recording: recording, issued: Date()), .retry)
             notify_post(session.signal)
             Store.transition(.standbyRetryRequested)
@@ -279,14 +244,12 @@ extension VoiceHandoff {
     }
 
     static func pendingRetry(in session: Standby) -> Retry? {
-        guard let item = Store.read(Retry.self, .retry), item.session == session.id,
-              (0..<startRequestLifetime).contains(Date().timeIntervalSince(item.issued)) else { return nil }
-        return item
+        Store.readValid(Retry.self, .retry) {
+            $0.session == session.id && (0..<startRequestLifetime).contains(Date().timeIntervalSince($0.issued))
+        }
     }
 
-    static func acknowledgeRetry(_ request: Retry) {
-        removeIfMatching(Retry.self, at: .retry) { $0.id == request.id }
-    }
+    static func acknowledgeRetry(_ request: Retry) { removeIfMatching(Retry.self, at: .retry) { $0.id == request.id } }
 
     static func requestStandbyEnd(_ session: Standby) throws {
         try Store.withControlLock {
@@ -297,9 +260,7 @@ extension VoiceHandoff {
         }
     }
 
-    static func hasRequestedEnd(_ session: Standby) -> Bool {
-        Store.read(UUID.self, .end) == session.id
-    }
+    static func hasRequestedEnd(_ session: Standby) -> Bool { Store.read(UUID.self, .end) == session.id }
 
     static func publishFailure(_ message: String, for id: UUID) {
         writeFailure(message, for: id)
@@ -313,41 +274,24 @@ extension VoiceHandoff {
     }
 
     static func failure(for id: UUID) -> String? {
-        guard let item = Store.read(Failure.self, .failure), item.id == id, item.expires > Date() else { return nil }
-        return item.message
+        Store.readValid(Failure.self, .failure) { $0.id == id && $0.expires > Date() }?.message
     }
 }
 
-
 extension VoiceHandoff {
-    private struct TimedRequest: Codable {
-        let id: UUID
-        let issued: Date
-    }
-
-    struct ArmedStart: Codable, Equatable {
-        let launchID: UUID
-        let sessionID: UUID
-        let readyAt: Date
-        let expires: Date
-    }
+    private struct TimedRequest: Codable { let id: UUID; let issued: Date }
+    struct ArmedStart: Codable, Equatable { let launchID, sessionID: UUID; let readyAt, expires: Date }
 
     @discardableResult
     private static func removeIfMatching<T: Decodable>(
-        _ type: T.Type,
-        at artifact: Store.Artifact,
-        locked: Bool = true,
-        where predicate: (T) -> Bool
+        _ type: T.Type, at artifact: Store.Artifact, locked: Bool = true, where predicate: (T) -> Bool
     ) -> Bool {
-        return withoutActuallyEscaping(predicate) { predicate in
+        withoutActuallyEscaping(predicate) { predicate in
             let work = { () -> Bool in
                 guard let existing = Store.read(type, artifact), predicate(existing) else { return false }
                 return (try? Store.remove(artifact)) != nil
             }
-            if locked {
-                return (try? Store.withControlLock(work)) ?? false
-            }
-            return work()
+            return locked ? ((try? Store.withControlLock(work)) ?? false) : work()
         }
     }
 
@@ -366,29 +310,12 @@ extension VoiceHandoff {
     }
 
     // Filled only by a microphone tap in the keyboard. It never wakes the app by itself.
-    static func rememberForegroundStart() throws -> UUID {
-        try rememberRequest(at: .foregroundStart)
-    }
-
-    static func cancelForegroundStart(_ id: UUID) {
-        removeIfMatching(TimedRequest.self, at: .foregroundStart) { $0.id == id }
-    }
-
-    @MainActor static func takeForegroundStart() -> UUID? {
-        takeRequest(from: .foregroundStart, lifetime: 15)
-    }
-
-    static func rememberStandbyLaunch(id: UUID) throws {
-        _ = try rememberRequest(id: id, at: .standbyLaunch)
-    }
-
-    static func cancelStandbyLaunch(_ id: UUID) {
-        removeIfMatching(TimedRequest.self, at: .standbyLaunch) { $0.id == id }
-    }
-
-    @MainActor static func takeStandbyLaunch() -> UUID? {
-        takeRequest(from: .standbyLaunch, lifetime: 30)
-    }
+    static func rememberForegroundStart() throws -> UUID { try rememberRequest(at: .foregroundStart) }
+    static func cancelForegroundStart(_ id: UUID) { removeIfMatching(TimedRequest.self, at: .foregroundStart) { $0.id == id } }
+    @MainActor static func takeForegroundStart() -> UUID? { takeRequest(from: .foregroundStart, lifetime: 15) }
+    static func rememberStandbyLaunch(id: UUID) throws { _ = try rememberRequest(id: id, at: .standbyLaunch) }
+    static func cancelStandbyLaunch(_ id: UUID) { removeIfMatching(TimedRequest.self, at: .standbyLaunch) { $0.id == id } }
+    @MainActor static func takeStandbyLaunch() -> UUID? { takeRequest(from: .standbyLaunch, lifetime: 30) }
 
     static func publishArmedStart(launchID: UUID, sessionID: UUID, lifetime: TimeInterval = 60) throws {
         let now = Date()
@@ -399,9 +326,7 @@ extension VoiceHandoff {
     }
 
     static func pendingArmedStart(for session: Standby) -> ArmedStart? {
-        guard let item = Store.read(ArmedStart.self, .armed),
-              item.sessionID == session.id, item.expires > Date() else { return nil }
-        return item
+        Store.readValid(ArmedStart.self, .armed) { $0.sessionID == session.id && $0.expires > Date() }
     }
 
     static func consumeArmedStart(_ launchID: UUID, in session: Standby) -> ArmedStart? {
@@ -415,60 +340,52 @@ extension VoiceHandoff {
     }
 
     static func clearArmedStart(sessionID: UUID? = nil) {
-        if let sessionID {
-            removeIfMatching(ArmedStart.self, at: .armed) { $0.sessionID == sessionID }
-        } else {
-            try? Store.withControlLock { try Store.remove(.armed) }
+        if let sessionID { removeIfMatching(ArmedStart.self, at: .armed) { $0.sessionID == sessionID } }
+        else { try? Store.withControlLock { try Store.remove(.armed) } }
+    }
+}
+
+private enum SharedFileLock {
+    enum Outcome { case acquired(Int32), openFailed, lockFailed }
+
+    static func acquire(path: String, mode: Int32, timeoutMs: Int) -> Outcome {
+        let fd = open(path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else { return .openFailed }
+        let deadline = DispatchTime.now() + .milliseconds(timeoutMs)
+        while flock(fd, mode | LOCK_NB) != 0 {
+            let failure = errno
+            guard (failure == EWOULDBLOCK || failure == EINTR), DispatchTime.now() < deadline else {
+                close(fd)
+                return .lockFailed
+            }
+            usleep(100)
         }
+        return .acquired(fd)
     }
 }
 
 extension VoiceHandoff {
     private enum Store {
         enum Artifact: String {
-            case ticket = "keyboard-ticket"
-            case transcript = "pending-transcript.json"
-            case results = "voice-results"
-            case recording = "voice-session.json"
-            case recovery = "voice-recovery.json"
-            case lock = "voice-control.lock"
-            case standby = "voice-standby.json"
-            case start = "voice-standby-start.json"
-            case end = "voice-standby-end.json"
-            case retry = "voice-standby-retry.json"
-            case armed = "voice-standby-armed.json"
-            case failure = "voice-failure.json"
-            case foregroundStart = "voice-foreground-start.json"
-            case standbyLaunch = "voice-standby-launch.json"
+            case ticket = "keyboard-ticket", transcript = "pending-transcript.json", results = "voice-results"
+            case recording = "voice-session.json", recovery = "voice-recovery.json", lock = "voice-control.lock"
+            case standby = "voice-standby.json", start = "voice-standby-start.json", end = "voice-standby-end.json"
+            case retry = "voice-standby-retry.json", armed = "voice-standby-armed.json", failure = "voice-failure.json"
+            case foregroundStart = "voice-foreground-start.json", standbyLaunch = "voice-standby-launch.json"
         }
 
-        enum Operation: String {
-            case locate, read, decode, encode, write, createDirectory, enumerate, metadata, remove, openLock, acquireLock
-        }
-
-        enum Reason: String {
-            case containerUnavailable, invalidData, permissionDenied, outOfSpace, ioFailure
-        }
-
+        enum Operation: String { case locate, read, decode, encode, write, createDirectory, enumerate, metadata, remove, openLock, acquireLock }
+        enum Reason: String { case containerUnavailable, invalidData, permissionDenied, outOfSpace, ioFailure }
         enum Event: String {
-            case keyboardLinkAccepted = "keyboard link accepted"
-            case transcriptPublished = "transcript published"
-            case recoveryPublished = "recovery published"
-            case recordingEnded = "recording ended"
-            case standbyPublished = "standby published"
-            case standbyStartRequested = "standby start requested"
-            case standbyRetryRequested = "standby retry requested"
-            case standbyEndRequested = "standby end requested"
-            case recordingFailurePublished = "recording failure published"
-            case standbyStartArmed = "standby start armed"
+            case keyboardLinkAccepted = "keyboard link accepted", transcriptPublished = "transcript published"
+            case recoveryPublished = "recovery published", recordingEnded = "recording ended"
+            case standbyPublished = "standby published", standbyStartRequested = "standby start requested"
+            case standbyRetryRequested = "standby retry requested", standbyEndRequested = "standby end requested"
+            case recordingFailurePublished = "recording failure published", standbyStartArmed = "standby start armed"
             case armedStartConsumed = "armed start consumed"
         }
 
-        private struct FailureKey: Hashable {
-            let artifact: Artifact
-            let operation: Operation
-            let reason: Reason
-        }
+        private struct FailureKey: Hashable { let artifact: Artifact; let operation: Operation; let reason: Reason }
 
         private final class FailureThrottle: @unchecked Sendable {
             private let lock = NSLock()
@@ -476,64 +393,41 @@ extension VoiceHandoff {
             private var reportedMissingContainer = false
 
             func shouldReport(_ key: FailureKey) -> Bool {
-                lock.lock()
-                defer { lock.unlock() }
-                if key.reason == .containerUnavailable {
-                    guard !reportedMissingContainer else { return false }
-                    reportedMissingContainer = true
+                lock.withLock {
+                    if key.reason == .containerUnavailable {
+                        guard !reportedMissingContainer else { return false }
+                        reportedMissingContainer = true
+                        return true
+                    }
+                    let now = ProcessInfo.processInfo.systemUptime
+                    if let previous = lastReported[key], now - previous < 30 { return false }
+                    lastReported[key] = now
                     return true
                 }
-                let now = ProcessInfo.processInfo.systemUptime
-                if let previous = lastReported[key], now - previous < 30 { return false }
-                lastReported[key] = now
-                return true
             }
         }
 
         private struct FileStamp: Equatable {
-            let ino: ino_t
-            let mtimeSec: Int
-            let mtimeNsec: Int
-            let size: off_t
-
-            init(_ st: stat) {
-                ino = st.st_ino
-                mtimeSec = st.st_mtimespec.tv_sec
-                mtimeNsec = st.st_mtimespec.tv_nsec
-                size = st.st_size
-            }
+            let ino: ino_t; let mtimeSec, mtimeNsec: Int; let size: off_t
+            init(_ st: stat) { ino = st.st_ino; mtimeSec = st.st_mtimespec.tv_sec; mtimeNsec = st.st_mtimespec.tv_nsec; size = st.st_size }
         }
 
-        private struct CacheEntry {
-            let stamp: FileStamp
-            let typeID: ObjectIdentifier
-            let value: Any?
-        }
+        private struct CacheEntry { let stamp: FileStamp; let typeID: ObjectIdentifier; let value: Any? }
 
         private static let failureThrottle = FailureThrottle()
         private static let systemLog = Logger(subsystem: "dev.d0zingcat.yah", category: "VoiceHandoff")
-        private static let coderLock = NSLock()
-        private static let decoder = JSONDecoder()
-        private static let encoder = JSONEncoder()
+        private static let coderLock = NSLock(), decoder = JSONDecoder(), encoder = JSONEncoder()
         private static let cacheLock = NSLock()
         private static var readCache: [String: CacheEntry] = [:]
         private static let maxCacheEntries = 64
 
-        private static func invalidateCache(at path: String) {
-            cacheLock.lock()
-            readCache.removeValue(forKey: path)
-            cacheLock.unlock()
-        }
+        private static func invalidateCache(at path: String) { cacheLock.withLock { _ = readCache.removeValue(forKey: path) } }
 
         static func report(_ artifact: Artifact, _ operation: Operation, _ reason: Reason) {
-            let key = FailureKey(artifact: artifact, operation: operation, reason: reason)
-            guard failureThrottle.shouldReport(key) else { return }
+            guard failureThrottle.shouldReport(FailureKey(artifact: artifact, operation: operation, reason: reason)) else { return }
             let message = "\(operation.rawValue) \(artifact.rawValue): \(reason.rawValue)"
-            if reason == .containerUnavailable {
-                systemLog.info("\(message, privacy: .public)")
-            } else {
-                VoiceDebugLog.warning("Handoff", message)
-            }
+            if reason == .containerUnavailable { systemLog.info("\(message, privacy: .public)") }
+            else { VoiceDebugLog.warning("Handoff", message) }
         }
 
         static func transition(_ event: Event, level: VoiceDebugLog.Level = .info) {
@@ -546,25 +440,21 @@ extension VoiceHandoff {
                 throw CocoaError(.fileReadNoPermission)
             }
             let location = directory.appendingPathComponent(artifact.rawValue)
-            if let resultID { return location.appendingPathComponent(resultID.uuidString) }
-            return location
+            return resultID.map { location.appendingPathComponent($0.uuidString) } ?? location
         }
 
         private static func perform<T>(_ operation: Operation, on artifact: Artifact, _ work: () throws -> T) throws -> T {
             do { return try work() }
             catch {
                 let code = (error as? CocoaError)?.code
-                let permitsMissing = operation == .read || operation == .remove || operation == .enumerate || operation == .metadata
+                let permitsMissing = [.read, .remove, .enumerate, .metadata].contains(operation)
                 // A poll or cleanup can race the other process removing a file.
                 if permitsMissing, code == .fileNoSuchFile || code == .fileReadNoSuchFile { throw error }
                 let reason: Reason
                 switch code {
-                case .fileReadNoPermission, .fileWriteNoPermission:
-                    reason = .permissionDenied
-                case .fileWriteOutOfSpace:
-                    reason = .outOfSpace
-                default:
-                    reason = .ioFailure
+                case .fileReadNoPermission, .fileWriteNoPermission: reason = .permissionDenied
+                case .fileWriteOutOfSpace: reason = .outOfSpace
+                default: reason = .ioFailure
                 }
                 report(artifact, operation, reason)
                 throw error
@@ -576,28 +466,29 @@ extension VoiceHandoff {
             return try? perform(.read, on: artifact) { try Data(contentsOf: location) }
         }
 
+        static func readValid<T: Decodable>(_ type: T.Type, _ artifact: Artifact, resultID: UUID? = nil,
+                                            where predicate: (T) -> Bool) -> T? {
+            guard let item = read(type, artifact, resultID: resultID), predicate(item) else { return nil }
+            return item
+        }
+
         static func read<T: Decodable>(_ type: T.Type, _ artifact: Artifact, resultID: UUID? = nil) -> T? {
             guard let location = try? url(for: artifact, resultID: resultID) else { return nil }
-            let path = location.path
-            let typeID = ObjectIdentifier(type)
-
+            let path = location.path, typeID = ObjectIdentifier(type)
             var st = stat()
             let stamp: FileStamp?
             if lstat(path, &st) == 0 {
                 let current = FileStamp(st)
-                cacheLock.lock()
-                if let cached = readCache[path], cached.stamp == current, cached.typeID == typeID {
-                    cacheLock.unlock()
-                    return cached.value as? T
+                if let hit = cacheLock.withLock({ () -> T?? in
+                    guard let cached = readCache[path], cached.stamp == current, cached.typeID == typeID else { return nil }
+                    return .some(cached.value as? T)
+                }) {
+                    return hit
                 }
-                cacheLock.unlock()
                 stamp = current
             } else {
-                if errno == ENOENT {
-                    invalidateCache(at: path)
-                    return nil
-                }
                 invalidateCache(at: path)
+                if errno == ENOENT { return nil }
                 stamp = nil
             }
 
@@ -607,33 +498,23 @@ extension VoiceHandoff {
             }
             let decoded: T?
             do {
-                coderLock.lock()
-                defer { coderLock.unlock() }
-                decoded = try decoder.decode(type, from: data)
+                decoded = try coderLock.withLock { try decoder.decode(type, from: data) }
             } catch {
                 report(artifact, .decode, .invalidData)
                 decoded = nil
             }
             if let stamp {
-                cacheLock.lock()
-                if readCache.count >= maxCacheEntries {
-                    readCache.removeAll(keepingCapacity: true)
+                cacheLock.withLock {
+                    if readCache.count >= maxCacheEntries { readCache.removeAll(keepingCapacity: true) }
+                    readCache[path] = CacheEntry(stamp: stamp, typeID: typeID, value: decoded)
                 }
-                readCache[path] = CacheEntry(stamp: stamp, typeID: typeID, value: decoded)
-                cacheLock.unlock()
             }
             return decoded
         }
 
         static func encode<T: Encodable>(_ value: T, for artifact: Artifact) throws -> Data {
-            do {
-                coderLock.lock()
-                defer { coderLock.unlock() }
-                return try encoder.encode(value)
-            } catch {
-                report(artifact, .encode, .invalidData)
-                throw error
-            }
+            do { return try coderLock.withLock { try encoder.encode(value) } }
+            catch { report(artifact, .encode, .invalidData); throw error }
         }
 
         private static func writeData(_ data: Data, at location: URL, for artifact: Artifact) throws {
@@ -647,13 +528,8 @@ extension VoiceHandoff {
             }
         }
 
-        static func writeData(_ data: Data, to artifact: Artifact) throws {
-            try writeData(data, at: url(for: artifact), for: artifact)
-        }
-
-        static func write<T: Encodable>(_ value: T, _ artifact: Artifact) throws {
-            try writeData(encode(value, for: artifact), to: artifact)
-        }
+        static func writeData(_ data: Data, to artifact: Artifact) throws { try writeData(data, at: url(for: artifact), for: artifact) }
+        static func write<T: Encodable>(_ value: T, _ artifact: Artifact) throws { try writeData(encode(value, for: artifact), to: artifact) }
 
         static func remove(_ artifact: Artifact) throws {
             let location = try url(for: artifact)
@@ -692,50 +568,26 @@ extension VoiceHandoff {
 
         static func withControlLock<T>(_ perform: () throws -> T) throws -> T {
             let lock = try url(for: .lock)
-            let fd = open(lock.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-            guard fd >= 0 else {
+            switch SharedFileLock.acquire(path: lock.path, mode: LOCK_EX, timeoutMs: 100) {
+            case .openFailed:
                 report(.lock, .openLock, .ioFailure)
                 throw CocoaError(.fileWriteNoPermission)
+            case .lockFailed:
+                report(.lock, .acquireLock, .ioFailure)
+                throw CocoaError(.fileWriteUnknown)
+            case .acquired(let fd):
+                defer { flock(fd, LOCK_UN); close(fd) }
+                return try perform()
             }
-            defer { close(fd) }
-            // A suspended peer can retain the control lock across extension suspension.
-            let deadline = DispatchTime.now() + .milliseconds(100)
-            while flock(fd, LOCK_EX | LOCK_NB) != 0 {
-                let failure = errno
-                guard failure == EWOULDBLOCK || failure == EINTR else {
-                    report(.lock, .acquireLock, .ioFailure)
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                guard DispatchTime.now() < deadline else {
-                    report(.lock, .acquireLock, .ioFailure)
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                usleep(100)
-            }
-            defer { flock(fd, LOCK_UN) }
-            return try perform()
         }
     }
 }
 
 enum VoiceDebugLog {
     enum Level: Int, CaseIterable, Identifiable, Comparable {
-        case debug = 0
-        case info = 1
-        case warning = 2
-        case error = 3
-
+        case debug = 0, info = 1, warning = 2, error = 3
         var id: Int { rawValue }
-
-        var tag: String {
-            switch self {
-            case .debug: return "DEBUG"
-            case .info: return "INFO"
-            case .warning: return "WARN"
-            case .error: return "ERROR"
-            }
-        }
-
+        var tag: String { ["DEBUG", "INFO", "WARN", "ERROR"][rawValue] }
         var displayName: String {
             switch self {
             case .debug: return L10n.text("Debug（全量）", "Debug (all events)")
@@ -744,14 +596,10 @@ enum VoiceDebugLog {
             case .error: return L10n.text("Error（仅错误）", "Error (errors only)")
             }
         }
-
-        static func < (lhs: Level, rhs: Level) -> Bool {
-            lhs.rawValue < rhs.rawValue
-        }
+        static func < (lhs: Level, rhs: Level) -> Bool { lhs.rawValue < rhs.rawValue }
     }
 
-    private static let levelKey = "voiceDebugLogLevel"
-    private static let maxBytes = 65_536
+    private static let levelKey = "voiceDebugLogLevel", maxBytes = 65_536
     #if os(iOS)
     private static let sharedDefaults = L10n.sharedDefaults
     #else
@@ -761,76 +609,37 @@ enum VoiceDebugLog {
     private static let levelLock = NSLock()
     private static var cachedMinimumLevel: Level?
     private static let levelObserverInstalled: Void = {
-        NotificationCenter.default.addObserver(
-            forName: UserDefaults.didChangeNotification,
-            object: sharedDefaults,
-            queue: nil
-        ) { _ in
-            levelLock.lock()
-            cachedMinimumLevel = nil
-            levelLock.unlock()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: sharedDefaults, queue: nil) { _ in
+            levelLock.withLock { cachedMinimumLevel = nil }
         }
     }()
-    private static let exitFlushRegistered: Void = {
-        atexit {
-            VoiceDebugLog.flush()
-        }
-    }()
-    private static let formatter: DateFormatter = {
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss.SSS"
-        return f
-    }()
+    private static let exitFlushRegistered: Void = { atexit { VoiceDebugLog.flush() } }()
+    private static let formatter: DateFormatter = { let f = DateFormatter(); f.dateFormat = "HH:mm:ss.SSS"; return f }()
 
     static var minimumLevel: Level {
         get {
             _ = levelObserverInstalled
-            levelLock.lock()
-            if let cachedMinimumLevel {
-                levelLock.unlock()
-                return cachedMinimumLevel
-            }
-            levelLock.unlock()
-
-            let resolved: Level
-            if let defaults = sharedDefaults,
-               defaults.object(forKey: levelKey) != nil,
-               let level = Level(rawValue: defaults.integer(forKey: levelKey)) {
-                resolved = level
-            } else {
-                resolved = .warning
-            }
-
-            levelLock.lock()
-            cachedMinimumLevel = resolved
-            levelLock.unlock()
-            return resolved
+            if let cached = levelLock.withLock({ cachedMinimumLevel }) { return cached }
+            let resolved = sharedDefaults.flatMap {
+                $0.object(forKey: levelKey) != nil ? Level(rawValue: $0.integer(forKey: levelKey)) : nil
+            } ?? .warning
+            return levelLock.withLock { cachedMinimumLevel = resolved; return resolved }
         }
         set {
             _ = levelObserverInstalled
             sharedDefaults?.set(newValue.rawValue, forKey: levelKey)
-            levelLock.lock()
-            cachedMinimumLevel = newValue
-            levelLock.unlock()
+            levelLock.withLock { cachedMinimumLevel = newValue }
         }
     }
 
     // Keep the lock file separate from the log because atomic writes replace the log inode.
     private static func withLogLock<T>(_ mode: Int32, _ work: (URL) -> T) -> T? {
         guard let directory = voiceContainer() else { return nil }
-        let lockURL = directory.appendingPathComponent("voice-debug.lock")
-        let fd = open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
-        guard fd >= 0 else { return nil }
-        defer { close(fd) }
         // A suspended process can retain the lock while the keyboard is active.
-        let deadline = DispatchTime.now() + .milliseconds(25)
-        while flock(fd, mode | LOCK_NB) != 0 {
-            let failure = errno
-            guard failure == EWOULDBLOCK || failure == EINTR else { return nil }
-            usleep(100)
-            guard DispatchTime.now() < deadline else { return nil }
-        }
-        defer { flock(fd, LOCK_UN) }
+        guard case .acquired(let fd) = SharedFileLock.acquire(
+            path: directory.appendingPathComponent("voice-debug.lock").path, mode: mode, timeoutMs: 25
+        ) else { return nil }
+        defer { flock(fd, LOCK_UN); close(fd) }
         return work(directory.appendingPathComponent("voice-debug.log"))
     }
 
@@ -838,10 +647,7 @@ enum VoiceDebugLog {
     static func info(_ source: String, _ message: String) { record(.info, source, message) }
     static func warning(_ source: String, _ message: String) { record(.warning, source, message) }
     static func error(_ source: String, _ message: String) { record(.error, source, message) }
-
-    static func flush() {
-        logQueue.sync {}
-    }
+    static func flush() { logQueue.sync {} }
 
     static func record(_ level: Level, _ source: String, _ message: String) {
         guard level >= minimumLevel else { return }
@@ -849,18 +655,13 @@ enum VoiceDebugLog {
         let timestamp = Date()
         logQueue.async {
             withLogLock(LOCK_EX) { url in
-                let line = "\(formatter.string(from: timestamp)) [\(level.tag)] [\(source)] \(message)\n"
-                let data = Data(line.utf8)
+                let data = Data("\(formatter.string(from: timestamp)) [\(level.tag)] [\(source)] \(message)\n".utf8)
                 guard data.count <= maxBytes else { return }
                 var combined = (try? Data(contentsOf: url)) ?? Data()
                 combined.append(data)
                 if combined.count > maxBytes {
                     let tail = combined.suffix(maxBytes)
-                    if let newline = tail.dropLast().firstIndex(of: 0x0A) {
-                        combined = Data(tail[tail.index(after: newline)...])
-                    } else {
-                        combined = data
-                    }
+                    combined = tail.dropLast().firstIndex(of: 0x0A).map { Data(tail[tail.index(after: $0)...]) } ?? data
                 }
                 try? combined.write(to: url, options: .atomic)
             }
@@ -870,17 +671,12 @@ enum VoiceDebugLog {
     static func read() -> String {
         logQueue.sync {
             withLogLock(LOCK_SH) { url in
-                guard let data = try? Data(contentsOf: url), let text = String(data: data, encoding: .utf8) else { return "" }
-                return text
+                (try? Data(contentsOf: url)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
             } ?? ""
         }
     }
 
     static func clear() {
-        logQueue.sync {
-            withLogLock(LOCK_EX) { url in
-                try? FileManager.default.removeItem(at: url)
-            }
-        }
+        logQueue.sync { withLogLock(LOCK_EX) { try? FileManager.default.removeItem(at: $0) } }
     }
 }

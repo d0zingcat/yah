@@ -26,17 +26,13 @@ enum RimeOutputForm: String, CaseIterable {
     }
 
     static func preferred(in defaults: UserDefaults = .standard) -> Self {
-        if let saved = defaults.string(forKey: "outputForm"), let form = Self(rawValue: saved) {
-            return form
-        }
+        if let saved = defaults.string(forKey: "outputForm"), let form = Self(rawValue: saved) { return form }
         let previous: Self = defaults.bool(forKey: "traditional") ? .traditional : .simplified
         if defaults.object(forKey: "traditional") != nil { previous.save(in: defaults) }
         return previous
     }
 
-    func save(in defaults: UserDefaults = .standard) {
-        defaults.set(rawValue, forKey: "outputForm")
-    }
+    func save(in defaults: UserDefaults = .standard) { defaults.set(rawValue, forKey: "outputForm") }
 }
 
 final class YahRimeSession {
@@ -51,6 +47,10 @@ final class YahRimeSession {
     private static let sessions = NSHashTable<YahRimeSession>.weakObjects()
     private var appliedOutputForm: RimeOutputForm?
 
+    private static func dataSize<T>(of _: T.Type) -> Int32 {
+        Int32(MemoryLayout<T>.size - MemoryLayout<Int32>.size)
+    }
+
     // All callers are keyboard / input-method controllers on the main thread.
     static func configure(community: URL? = nil) -> Bool {
         let fm = FileManager.default
@@ -63,8 +63,7 @@ final class YahRimeSession {
             return true
         }
         let user = support.appendingPathComponent(community == nil ? "Yah/RimeIce" : "Yah/CommunityUser")
-        do { try fm.createDirectory(at: user, withIntermediateDirectories: true) }
-        catch { return false }
+        guard (try? fm.createDirectory(at: user, withIntermediateDirectories: true)) != nil else { return false }
         var nextLease: Int32 = -1
         if community != nil {
             nextLease = open(data.appendingPathComponent(".lease").path, O_RDONLY)
@@ -91,7 +90,7 @@ final class YahRimeSession {
             user.path.withCString { userPath in
                 "rime.yah".withCString { name in
                     var traits = RimeTraits()
-                    traits.data_size = Int32(MemoryLayout<RimeTraits>.size - MemoryLayout<Int32>.size)
+                    traits.data_size = dataSize(of: RimeTraits.self)
                     traits.shared_data_dir = sharedPath
                     traits.user_data_dir = userPath
                     traits.app_name = name
@@ -106,9 +105,7 @@ final class YahRimeSession {
             session.id = api.create_session()
             session.appliedOutputForm = nil
             guard session.id != 0 else { continue }
-            if !api.select_schema(session.id, session.selectedSchema) {
-                _ = session.useSchema("rime_ice")
-            }
+            if !api.select_schema(session.id, session.selectedSchema) { _ = session.useSchema("rime_ice") }
             session.setOutputForm(session.outputForm)
         }
     }
@@ -164,24 +161,14 @@ final class YahRimeSession {
     init?() {
         guard Self.directory != nil || Self.configure() else { return nil }
         id = Self.api.create_session()
-        guard id != 0 else { return nil }
-        guard Self.api.select_schema(id, "rime_ice") else { return nil }
+        guard id != 0, Self.api.select_schema(id, "rime_ice") else { return nil }
         Self.sessions.add(self)
     }
 
-    func replaceInput(_ text: String) -> Bool {
-        id != 0 && Self.api.set_input(id, text)
-    }
-
-    var selectedPreedit: String? {
-        withContext(Self.selectedPreedit) ?? nil
-    }
-
+    func replaceInput(_ text: String) -> Bool { id != 0 && Self.api.set_input(id, text) }
+    var selectedPreedit: String? { withContext(Self.selectedPreedit) }
     var firstCompleteCandidate: String? {
-        withContext { context -> String? in
-            guard Self.firstCandidateIsComplete(context) else { return nil }
-            return String(cString: context.menu.candidates[0].text)
-        } ?? nil
+        withContext { Self.firstCandidateIsComplete($0) ? String(cString: $0.menu.candidates[0].text) : nil }
     }
 
     // Rime uses UTF-8 byte offsets. A nonzero start means the active
@@ -228,27 +215,18 @@ final class YahRimeSession {
     deinit { if id != 0 { _ = Self.api.destroy_session(id) } }
     var input: String { Self.api.get_input(id).map { String(cString: $0) } ?? "" }
 
-    private func withContext<T>(_ read: (RimeContext) -> T) -> T? {
+    private func withContext<T>(_ read: (RimeContext) -> T?) -> T? {
         var context = RimeContext()
-        context.data_size = Int32(MemoryLayout<RimeContext>.size - MemoryLayout<Int32>.size)
+        context.data_size = Self.dataSize(of: RimeContext.self)
         guard Self.api.get_context(id, &context) else { return nil }
         defer { _ = Self.api.free_context(&context) }
         return read(context)
     }
 
-    var choices: [String] {
-        withContext { Self.candidateStrings($0.menu) } ?? []
-    }
-
-    var hasCandidates: Bool {
-        withContext { $0.menu.num_candidates > 0 } ?? false
-    }
-
+    var choices: [String] { withContext { Self.candidateStrings($0.menu) } ?? [] }
+    var hasCandidates: Bool { withContext { $0.menu.num_candidates > 0 } ?? false }
     var firstCandidate: String? {
-        withContext { context -> String? in
-            guard context.menu.num_candidates > 0 else { return nil }
-            return String(cString: context.menu.candidates[0].text)
-        } ?? nil
+        withContext { $0.menu.num_candidates > 0 ? String(cString: $0.menu.candidates[0].text) : nil }
     }
 
     private static func candidateStrings(_ menu: RimeMenu) -> [String] {
@@ -270,20 +248,16 @@ final class YahRimeSession {
                 choices: Self.candidateStrings(menu),
                 selectedPreedit: Self.selectedPreedit(context),
                 canPageBackward: menu.num_candidates > 0 && menu.page_no > 0,
-                followingStart: Self.followingStart(menu),
+                followingStart: menu.num_candidates > 0 && !menu.is_last_page ? Int(menu.num_candidates) : nil,
                 firstCandidateIsComplete: checkingCompletion && Self.firstCandidateIsComplete(context)
             )
         }
     }
 
-    private static func followingStart(_ menu: RimeMenu) -> Int? {
-        menu.num_candidates > 0 && !menu.is_last_page ? Int(menu.num_candidates) : nil
-    }
-
-    @discardableResult
-    func processKey(_ key: Int32) -> Bool { Self.api.process_key(id, key, 0) }
+    @discardableResult func processKey(_ key: Int32) -> Bool { Self.api.process_key(id, key, 0) }
     func reset() { Self.api.clear_composition(id) }
     func pageBackward(_ backward: Bool) { _ = Self.api.change_page(id, backward) }
+
     func candidateTexts(startingAt start: Int, limit: Int) -> [String] {
         guard id != 0, let offset = Int32(exactly: start), offset >= 0, limit > 0 else { return [] }
         var iterator = RimeCandidateListIterator()
@@ -308,7 +282,7 @@ final class YahRimeSession {
 
     func takeCommit() -> String? {
         var commit = RimeCommit()
-        commit.data_size = Int32(MemoryLayout<RimeCommit>.size - MemoryLayout<Int32>.size)
+        commit.data_size = Self.dataSize(of: RimeCommit.self)
         guard Self.api.get_commit(id, &commit) else { return nil }
         defer { _ = Self.api.free_commit(&commit) }
         return String(cString: commit.text)

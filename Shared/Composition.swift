@@ -45,16 +45,13 @@ final class Composition {
         var spelling: String { page?.selectedPreedit ?? raw }
         var mixedIndex: Int? { mixed.map { min($0.index, max(choices.count, 1)) } }
         var displayedCount: Int {
-            let nativeCount = choices.isEmpty && !raw.isEmpty ? 1 : choices.count
-            return nativeCount + (mixed == nil ? 0 : 1)
+            (choices.isEmpty && !raw.isEmpty ? 1 : choices.count) + (mixed == nil ? 0 : 1)
         }
     }
 
     private func currentPage(checkingCompletion: Bool) -> YahRimeSession.CandidatePage? {
         let generation = YahRimeSession.generation
-        if let cached = cachedPage,
-           cached.revision == stateRevision,
-           cached.generation == generation,
+        if let cached = cachedPage, cached.revision == stateRevision, cached.generation == generation,
            cached.checkedCompletion || !checkingCompletion {
             return cached.page
         }
@@ -68,8 +65,7 @@ final class Composition {
         let canMix = offersEnglishMix && !isCommunityInput && (isFullPinyin || doublePinyin) &&
             (5...48).contains(input.utf8.count)
         let page = currentPage(checkingCompletion: canMix && mixedSearch?.input != input)
-        let mixed = canMix ? mixedCandidate(for: input, page: page) : nil
-        return CandidateState(page: page, raw: input, mixed: mixed)
+        return CandidateState(page: page, raw: input, mixed: canMix ? mixedCandidate(for: input, page: page) : nil)
     }
 
     var candidates: [String] { presentation().candidates }
@@ -80,9 +76,7 @@ final class Composition {
         if let promotion, promotion.choices == state.choices {
             output.insert(output.remove(at: promotion.index), at: 0)
         }
-        if let mixed = state.mixed, let index = state.mixedIndex {
-            output.insert(mixed.word, at: index)
-        }
+        if let mixed = state.mixed, let index = state.mixedIndex { output.insert(mixed.word, at: index) }
         var following: [(index: Int, word: String)] = []
         if followingLimit > 0, let start = state.page?.followingStart {
             following = nativeChoices(startingAt: start, limit: followingLimit).enumerated().map {
@@ -130,13 +124,10 @@ final class Composition {
                 !word.utf8.allSatisfy { $0 < 128 } && !(isFullPinyin && EnglishMix.isPinyin(raw, characters: word.count))
             } ?? true
             if canMix {
-                guard let lookup = EnglishMix.shared.suggestion(raw, doublePinyin: doublePinyin, translate: chinese) else {
-                    // Dictionary is still loading asynchronously; avoid caching a miss yet.
-                    return nil
-                }
+                // Dictionary is still loading asynchronously; avoid caching a miss yet.
+                guard let lookup = EnglishMix.shared.suggestion(raw, doublePinyin: doublePinyin, translate: chinese) else { return nil }
                 // Preserve a complete native interpretation (e.g. abbreviated pinyin) as the default.
-                let index = whole == nil && lookup?.isCompletion == false ? 0 : 1
-                mixedSearch = (raw, lookup?.text, index)
+                mixedSearch = (raw, lookup?.text, whole == nil && lookup?.isCompletion == false ? 0 : 1)
             } else {
                 mixedSearch = (raw, nil, 1)
             }
@@ -209,8 +200,7 @@ final class Composition {
         bumpRevision()
         guard let key = letter.asciiValue else { return }
         if spelling.isEmpty { isCommunityInput = false }
-        if let session { session.processKey(Int32(key)) }
-        else { literal.append(letter) }
+        if let session { session.processKey(Int32(key)) } else { literal.append(letter) }
     }
 
     func page(backward: Bool) {
@@ -222,8 +212,7 @@ final class Composition {
     func backspace() {
         promotion = nil
         bumpRevision()
-        if let session { session.processKey(0xff08) }
-        else { _ = literal.popLast() }
+        if let session { session.processKey(0xff08) } else { _ = literal.popLast() }
     }
 
     func clear() {
@@ -271,10 +260,7 @@ final class Composition {
         var native = index
         if let mixed = state.mixed, let insertion = state.mixedIndex {
             if state.choices.isEmpty { return selectCandidate(index, state: state).commit }
-            if index == insertion {
-                clear()
-                return mixed.word
-            }
+            if index == insertion { clear(); return mixed.word }
             if index > insertion { native -= 1 }
         }
         return selectNative(at: engineIndex(for: native))
@@ -285,10 +271,7 @@ final class Composition {
         return session?.chooseAbsolute(index)
     }
 
-    func select(_ index: Int) -> String? {
-        selectCandidate(index).commit
-    }
-
+    func select(_ index: Int) -> String? { selectCandidate(index).commit }
     func selectCandidate(_ index: Int) -> (handled: Bool, commit: String?) {
         selectCandidate(index, state: candidateState())
     }
@@ -297,17 +280,12 @@ final class Composition {
         guard (0..<state.displayedCount).contains(index) else { return (false, nil) }
         var native = index
         if let mixed = state.mixed, let inserted = state.mixedIndex {
-            if index == inserted {
-                clear()
-                return (true, mixed.word)
-            }
+            if index == inserted { clear(); return (true, mixed.word) }
             if index > inserted { native -= 1 }
         }
         native = engineIndex(for: native)
         invalidateMixed()
-        if let session, !state.choices.isEmpty {
-            return (true, session.choose(native))
-        }
+        if let session, !state.choices.isEmpty { return (true, session.choose(native)) }
         clear()
         return (true, state.spelling)
     }
@@ -317,10 +295,7 @@ final class Composition {
 // spans still come from the user's active Rime schema (including traditionalization).
 private final class EnglishMix: @unchecked Sendable {
     static let shared = EnglishMix()
-
-    static func prewarm() {
-        _ = shared
-    }
+    static func prewarm() { _ = shared }
 
     private struct Dictionary {
         let words: [String: String]
@@ -334,17 +309,8 @@ private final class EnglishMix: @unchecked Sendable {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let dictionary = Self.loadDictionary()
             guard let self else { return }
-            self.lock.lock()
-            self.loaded = dictionary
-            self.lock.unlock()
+            self.lock.withLock { self.loaded = dictionary }
         }
-    }
-
-    private func currentDictionary() -> Dictionary? {
-        lock.lock()
-        let current = loaded
-        lock.unlock()
-        return current
     }
 
     private static func loadDictionary() -> Dictionary {
@@ -362,14 +328,12 @@ private final class EnglishMix: @unchecked Sendable {
                 let lineEnd = content[lineStart..<endIndex].firstIndex(of: 10) ?? endIndex
                 let row = content[lineStart..<lineEnd]
                 lineStart = lineEnd < endIndex ? content.index(after: lineEnd) : endIndex
-                guard !row.isEmpty, row.first != 35 else { continue }
-                guard let tab = row.firstIndex(of: 9) else { continue }
+                guard !row.isEmpty, row.first != 35, let tab = row.firstIndex(of: 9) else { continue }
                 let token = row[..<tab]
                 guard (3...20).contains(token.count), token.allSatisfy({
                     (65...90).contains($0) || (97...122).contains($0) || $0 == 45
                 }) else { continue }
-                let aliasStart = row.index(after: tab)
-                let alias = row[aliasStart...].prefix(while: { $0 != 9 && $0 != 13 })
+                let alias = row[row.index(after: tab)...].prefix(while: { $0 != 9 && $0 != 13 })
                 let word = String(decoding: token, as: UTF8.self)
                 let normalized = Self.key(word)
                 guard normalized.utf8.count >= 3 else { continue }
@@ -377,9 +341,9 @@ private final class EnglishMix: @unchecked Sendable {
                 words[normalized] = word
             }
         }
-        let technical = words.keys.filter { key in
-            guard let word = words[key] else { return false }
-            return word.dropFirst().contains(where: { $0.isUppercase }) || word.contains("-")
+        let technical = words.keys.filter {
+            guard let word = words[$0] else { return false }
+            return word.dropFirst().contains(where: \.isUppercase) || word.contains("-")
         }.sorted()
         return Dictionary(words: words, technical: technical)
     }
@@ -389,24 +353,22 @@ private final class EnglishMix: @unchecked Sendable {
         return lower.utf8.contains(45) ? lower.filter { $0 != "-" } : lower
     }
 
+    private static func withUTF8<R>(_ text: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+        text.utf8.withContiguousStorageIfAvailable(body) ?? Array(text.utf8).withUnsafeBufferPointer(body)
+    }
+
     // Only one English insertion is offered per composition. Typing more letters
     // refines the existing suggestion without pushing native candidates off the page.
     // Returns nil when the dictionary is still loading asynchronously, or `.some(hit)`
     // once loaded (where `hit` may itself be nil if no English suggestion applies).
     func suggestion(_ raw: String, doublePinyin: Bool, translate: (String) -> String?) -> (text: String, isCompletion: Bool)?? {
-        guard let dict = currentDictionary() else { return nil }
+        guard let dict = lock.withLock({ loaded }) else { return nil }
         guard !dict.words.isEmpty else { return .some(nil) }
-        return .some(raw.utf8.withContiguousStorageIfAvailable { buffer -> (text: String, isCompletion: Bool)? in
-            Self.findSuggestion(in: buffer, dict: dict, doublePinyin: doublePinyin, translate: translate)
-        } ?? Array(raw.utf8).withUnsafeBufferPointer { buffer in
-            Self.findSuggestion(in: buffer, dict: dict, doublePinyin: doublePinyin, translate: translate)
-        })
+        return .some(Self.withUTF8(raw) { Self.findSuggestion(in: $0, dict: dict, doublePinyin: doublePinyin, translate: translate) })
     }
 
-    private static func findSuggestion(in letters: UnsafeBufferPointer<UInt8>,
-                                       dict: Dictionary,
-                                       doublePinyin: Bool,
-                                       translate: (String) -> String?) -> (text: String, isCompletion: Bool)? {
+    private static func findSuggestion(in letters: UnsafeBufferPointer<UInt8>, dict: Dictionary,
+                                       doublePinyin: Bool, translate: (String) -> String?) -> (text: String, isCompletion: Bool)? {
         guard letters.allSatisfy({ (97...122).contains($0) }) else { return nil }
         for length in stride(from: min(20, letters.count - 1), through: 3, by: -1) {
             for start in 0...(letters.count - length) {
@@ -416,14 +378,13 @@ private final class EnglishMix: @unchecked Sendable {
                 let exact = dict.words[english]
                 let word: String
                 if let exact { word = exact }
-                else if end == letters.count, length >= 4, let completion = completion(english, in: dict) { word = completion }
+                else if end == letters.count, length >= 4, let match = completion(english, in: dict) { word = match }
                 else { continue }
                 // Common syllables and their concatenations are poor evidence of an English switch.
                 guard !isPinyin(letters[start..<end]) else { continue }
                 if !doublePinyin && (!isPinyin(letters[..<start]) || !isPinyin(letters[end...])) { continue }
-                let prefix = String(decoding: letters[..<start], as: UTF8.self)
-                let suffix = String(decoding: letters[end...], as: UTF8.self)
-                guard let before = translate(prefix), let after = translate(suffix) else { continue }
+                guard let before = translate(String(decoding: letters[..<start], as: UTF8.self)),
+                      let after = translate(String(decoding: letters[end...], as: UTF8.self)) else { continue }
                 return (before + word + after, exact == nil)
             }
         }
@@ -441,9 +402,7 @@ private final class EnglishMix: @unchecked Sendable {
     }
 
     private static func pack(_ bytes: some Sequence<UInt8>) -> UInt64 {
-        var code: UInt64 = 0
-        for byte in bytes { code = (code << 8) | UInt64(byte) }
-        return code
+        bytes.reduce(0) { ($0 << 8) | UInt64($1) }
     }
 
     // Readings from the bundled 8105 character table. Testing syllable count as
@@ -453,11 +412,7 @@ a ai an ang ao ba bai ban bang bao bei ben beng bi bian biang biao bie bin bing 
 """.split(separator: " ").map { pack($0.utf8) })
 
     static func isPinyin(_ input: String, characters: Int? = nil) -> Bool {
-        input.utf8.withContiguousStorageIfAvailable { buffer in
-            isPinyin(buffer[...], characters: characters)
-        } ?? Array(input.utf8).withUnsafeBufferPointer { buffer in
-            isPinyin(buffer[...], characters: characters)
-        }
+        withUTF8(input) { isPinyin($0[...], characters: characters) }
     }
 
     private static func isPinyin(_ bytes: UnsafeBufferPointer<UInt8>.SubSequence, characters: Int? = nil) -> Bool {
@@ -470,16 +425,14 @@ a ai an ang ao ba bai ban bang bao bei ben beng bi bian biang biao bie bin bing 
             counts[0] = 1
             for start in 0..<count where counts[start] != 0 {
                 var code: UInt64 = 0
-                let limit = min(start + 6, count)
-                for end in (start + 1)...limit {
+                for end in (start + 1)...min(start + 6, count) {
                     let b = bytes[base + end - 1]
                     guard (97...122).contains(b) else { break }
                     code = (code << 8) | UInt64(b)
                     if packedSyllables.contains(code) { counts[end] |= counts[start] << 1 }
                 }
             }
-            if let characters { return counts[count] & (1 << characters) != 0 }
-            return counts[count] != 0
+            return characters.map { counts[count] & (1 << $0) != 0 } ?? (counts[count] != 0)
         }
     }
 }
