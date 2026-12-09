@@ -843,12 +843,17 @@ final class KeyboardController: UIInputViewController {
             _ = switchToBuiltInScheme(scheme)
         }
         let previousSpelling = composition.spelling
+        let previousWasVerbatim = composition.isVerbatim
         if YahRimeSession.refreshPersonalLexicon() {
             correctionCache.removeAll(); edgeTouches.removeAll(); composition.clear()
             // Reloading stabledb recreates the Rime sessions. Restore pending keystrokes
             // when the keyboard is returning to the same input field.
             if !secureEntry, let document, document == currentDocumentID {
-                for letter in previousSpelling { composition.append(letter) }
+                if previousWasVerbatim {
+                    if !previousSpelling.isEmpty { composition.appendVerbatim(previousSpelling) }
+                } else {
+                    for letter in previousSpelling { composition.append(letter) }
+                }
             }
         }
         updateVoiceHandoff()
@@ -1114,7 +1119,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func showPage(_ target: KeyPage) {
-        if !isEnteringCode { finishComposition() }
+        if !isEnteringCode && !composition.isVerbatim && !allowsVerbatimComposition { finishComposition() }
         page = target; shifted = false; englishShiftOverride = nil
         rebuild()
     }
@@ -1220,7 +1225,11 @@ final class KeyboardController: UIInputViewController {
                         // Password and other secure fields take every keystroke literally:
                         // pinyin composition and Rime lookups never run there.
                         if !keyboard.secureEntry, hasLetters && !keyboard.english && (keyboard.communityID != nil || keyboard.shifted) {
-                            if let commit = keyboard.composition.appendCommunity(Character(current)) { keyboard.commitTypedText(commit) }
+                            if keyboard.composition.isVerbatim {
+                                keyboard.composition.append(Character(current))
+                            } else if let commit = keyboard.composition.appendCommunity(Character(current)) {
+                                keyboard.commitTypedText(commit)
+                            }
                         } else if !keyboard.secureEntry, hasLetters && !keyboard.english && key.isLetter {
                             keyboard.composition.append(key)
                         } else {
@@ -1396,10 +1405,21 @@ final class KeyboardController: UIInputViewController {
         cap.addAction(UIAction { [weak self, weak cap] _ in
             guard let self, let cap else { return }
             // A layout built before the field became secure must not start a composition.
-            if secureEntry || shifted {
-                if secureEntry { commitTypedText(shifted ? String(code).uppercased() : String(code)) }
-                else if let commit = composition.appendCommunity(Character(String(code).uppercased())) { commitTypedText(commit) }
+            if secureEntry {
+                commitTypedText(shifted ? String(code).uppercased() : String(code))
                 if shifted { shifted = false; refreshChineseShiftState() }
+                refresh(); return
+            }
+            if composition.isVerbatim {
+                let letter = shifted ? Character(String(code).uppercased()) : code
+                composition.append(letter)
+                _ = cap.takeNeighbourPoint()
+                if shifted { shifted = false; refreshChineseShiftState() }
+                refresh(); return
+            }
+            if shifted {
+                if let commit = composition.appendCommunity(Character(String(code).uppercased())) { commitTypedText(commit) }
+                shifted = false; refreshChineseShiftState()
                 refresh(); return
             }
             let prefix = composition.spelling
@@ -1417,6 +1437,18 @@ final class KeyboardController: UIInputViewController {
 
     private var isEnteringCode: Bool {
         !english && communityID == nil && scheme != .nine && (composition.spelling.first == "R" || composition.spelling.first == "U")
+    }
+
+    private var allowsVerbatimComposition: Bool {
+        !secureEntry && !english && communityID == nil && scheme != .nine && !isEnteringCode && !composition.hasSelectedSegment
+    }
+
+    private static func isVerbatimEmailCharacter(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first, character.unicodeScalars.count == 1 else { return false }
+        switch scalar.value {
+        case 43, 45, 46, 48...57, 64, 65...90, 95, 97...122: return true // +, -, ., 0-9, @, A-Z, _, a-z
+        default: return false
+        }
     }
 
     private func acceptsCodeCharacter(_ key: Character) -> Bool {
@@ -1466,10 +1498,21 @@ final class KeyboardController: UIInputViewController {
     private func insertLiteral(_ text: String) {
         if !secureEntry, text.count == 1, let key = text.first, acceptsCodeCharacter(key) {
             if let commit = composition.appendCommunity(key) { commitTypedText(commit) }
-        } else {
-            finishComposition()
-            commitTypedText(text)
+            return
         }
+        if allowsVerbatimComposition, text.count == 1, let key = text.first {
+            if composition.isVerbatim, Self.isVerbatimEmailCharacter(key) {
+                composition.appendVerbatim(text)
+                return
+            }
+            if !composition.spelling.isEmpty, key == "." || key == "@" {
+                edgeTouches.removeAll()
+                composition.appendVerbatim(text)
+                return
+            }
+        }
+        finishComposition()
+        commitTypedText(text)
     }
 
     private func commitTypedText(_ text: String) {
@@ -1719,6 +1762,9 @@ final class KeyboardController: UIInputViewController {
         let raw = composition.spelling
         if raw.isEmpty {
             commitTypedText("\n")
+        } else if composition.isVerbatim {
+            commitTypedText(raw)
+            composition.clear()
         } else if communityID == nil, scheme != .nine, !isEnteringCode, !composition.hasSelectedSegment,
                   raw.utf8.contains(where: { (97...122).contains($0) }),
                   raw.utf8.allSatisfy({ (97...122).contains($0) || $0 == 39 }) {
@@ -1818,7 +1864,7 @@ final class KeyboardController: UIInputViewController {
     private func correctionCandidates(excluding native: [String]) -> [CorrectionCandidate] {
         let raw = composition.spelling
         edgeTouches.removeAll { !raw.hasPrefix($0.prefix) }
-        guard !edgeTouches.isEmpty, (3...48).contains(raw.count),
+        guard !composition.isVerbatim, !edgeTouches.isEmpty, (3...48).contains(raw.count),
               communityID == nil, !english, page == .letters, composition.displaySpelling == raw,
               let engine = correctionSession else { return [] }
 
@@ -1875,7 +1921,7 @@ final class KeyboardController: UIInputViewController {
             return
         }
         guard communityID == nil, scheme == .full, outputForm == .simplified, !english, page == .letters,
-              !composition.spelling.isEmpty, textDocumentProxy.isSecureTextEntry != true else {
+              !composition.isVerbatim, !composition.spelling.isEmpty, textDocumentProxy.isSecureTextEntry != true else {
             contextualRanking.clear()
             composition.updateContextualOrder(nil)
             return

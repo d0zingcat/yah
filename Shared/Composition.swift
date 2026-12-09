@@ -15,6 +15,7 @@ final class Composition {
     // not text from the host document.
     private var promotion: (index: Int, choices: [String])?
     private var isCommunityInput = false
+    private var verbatim = ""
     private var schema = "rime_ice"
     private var outputForm = RimeOutputForm.simplified
     private var segmentSession: YahRimeSession?
@@ -23,10 +24,11 @@ final class Composition {
     private var stateRevision: UInt64 = 0
     private var cachedPage: (revision: UInt64, generation: UInt64, checkedCompletion: Bool, page: YahRimeSession.CandidatePage?)?
 
-    var spelling: String { session?.input ?? literal }
-    var displaySpelling: String { session?.selectedPreedit ?? spelling }
-    var hasSelectedSegment: Bool { session?.selectedPreedit != nil }
-    var hasNativeCandidates: Bool { session?.hasCandidates == true }
+    var isVerbatim: Bool { !verbatim.isEmpty }
+    var spelling: String { isVerbatim ? verbatim : (session?.input ?? literal) }
+    var displaySpelling: String { isVerbatim ? verbatim : (session?.selectedPreedit ?? spelling) }
+    var hasSelectedSegment: Bool { !isVerbatim && session?.selectedPreedit != nil }
+    var hasNativeCandidates: Bool { !isVerbatim && session?.hasCandidates == true }
     private var doublePinyin: Bool { schema == "yah_xiaohe" || schema == "yah_ziranma" }
     private var isFullPinyin: Bool { schema == "rime_ice" || schema == "yah_pinyin_correction" }
 
@@ -71,6 +73,9 @@ final class Composition {
     var candidates: [String] { presentation().candidates }
 
     func presentation(followingLimit: Int = 0) -> Presentation {
+        if isVerbatim {
+            return Presentation(spelling: verbatim, candidates: [verbatim], following: [])
+        }
         let state = candidateState()
         var output = state.choices.isEmpty && !state.raw.isEmpty ? [state.spelling] : state.choices
         if let promotion, promotion.choices == state.choices {
@@ -88,6 +93,7 @@ final class Composition {
 
     func useSchema(_ name: String) -> Bool {
         guard session?.useSchema(name) == true else { return false }
+        verbatim = ""
         isCommunityInput = false
         schema = name
         segmentSession = nil
@@ -154,7 +160,7 @@ final class Composition {
 
     func updateContextualOrder(_ rank: ((String, [String]) -> Int?)?) {
         promotion = nil
-        guard let rank, isFullPinyin, outputForm == .simplified, !isCommunityInput else { return }
+        guard let rank, isFullPinyin, outputForm == .simplified, !isCommunityInput, !isVerbatim else { return }
         let raw = spelling
         guard (2...12).contains(raw.utf8.count),
               raw.utf8.allSatisfy({ (97...122).contains($0) }),
@@ -198,12 +204,29 @@ final class Composition {
     func append(_ letter: Character) {
         promotion = nil
         bumpRevision()
+        if isVerbatim {
+            verbatim.append(letter)
+            return
+        }
         guard let key = letter.asciiValue else { return }
         if spelling.isEmpty { isCommunityInput = false }
         if let session { session.processKey(Int32(key)) } else { literal.append(letter) }
     }
 
+    func appendVerbatim(_ text: String) {
+        if !isVerbatim {
+            verbatim = spelling.replacingOccurrences(of: "'", with: "")
+            session?.reset()
+            literal = ""
+            isCommunityInput = false
+            invalidateMixed()
+        }
+        verbatim.append(text)
+        bumpRevision()
+    }
+
     func page(backward: Bool) {
+        guard !isVerbatim else { return }
         promotion = nil
         bumpRevision()
         session?.pageBackward(backward)
@@ -212,10 +235,15 @@ final class Composition {
     func backspace() {
         promotion = nil
         bumpRevision()
+        if isVerbatim {
+            _ = verbatim.popLast()
+            return
+        }
         if let session { session.processKey(0xff08) } else { _ = literal.popLast() }
     }
 
     func clear() {
+        verbatim = ""
         isCommunityInput = false
         invalidateMixed()
         session?.reset()
@@ -223,7 +251,8 @@ final class Composition {
     }
 
     func nativeChoices(startingAt start: Int, limit: Int) -> [String] {
-        session?.candidateTexts(startingAt: start, limit: limit) ?? []
+        guard !isVerbatim else { return [] }
+        return session?.candidateTexts(startingAt: start, limit: limit) ?? []
     }
 
     private func engineIndex(for displayed: Int) -> Int {
@@ -233,6 +262,7 @@ final class Composition {
 
     func expandedChoices(startingAt start: Int, limit: Int) -> [String] {
         guard start >= 0, limit > 0 else { return [] }
+        if isVerbatim { return start == 0 ? [verbatim] : [] }
         let state = candidateState()
         let insertion = state.mixedIndex
         let includesMixed = insertion.map { $0 >= start && $0 - start < limit } ?? false
@@ -256,6 +286,7 @@ final class Composition {
     }
 
     func selectExpanded(at index: Int) -> String? {
+        if isVerbatim { return select(index) }
         let state = candidateState()
         var native = index
         if let mixed = state.mixed, let insertion = state.mixedIndex {
@@ -273,7 +304,13 @@ final class Composition {
 
     func select(_ index: Int) -> String? { selectCandidate(index).commit }
     func selectCandidate(_ index: Int) -> (handled: Bool, commit: String?) {
-        selectCandidate(index, state: candidateState())
+        if isVerbatim {
+            guard index == 0 else { return (false, nil) }
+            let committed = verbatim
+            clear()
+            return (true, committed)
+        }
+        return selectCandidate(index, state: candidateState())
     }
 
     private func selectCandidate(_ index: Int, state: CandidateState) -> (handled: Bool, commit: String?) {
