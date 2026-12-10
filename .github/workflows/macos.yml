@@ -30,8 +30,10 @@ jobs:
             -disableAutomaticPackageResolution ARCHS='arm64 x86_64' ONLY_ACTIVE_ARCH=NO \
             CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- build
           app="$work/DerivedData/Build/Products/Release/YaHMac.app"
-          lipo "$app/Contents/MacOS/YaHMac" -verify_arch arm64 x86_64
-          lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch arm64 x86_64
+          lipo "$app/Contents/MacOS/YaHMac" -verify_arch arm64
+          lipo "$app/Contents/MacOS/YaHMac" -verify_arch x86_64
+          lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch arm64
+          lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch x86_64
           Tools/package-mac.sh "$app" "$work/YaH-macOS.pkg"
           [[ $(installer -dominfo -pkg "$work/YaH-macOS.pkg") == CurrentUserHomeDirectory ]]
           pkgutil --expand-full "$work/YaH-macOS.pkg" "$work/expanded"

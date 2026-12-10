@@ -95,8 +95,10 @@ sparkle_tools="$work/DerivedData/SourcePackages/artifacts/sparkle/Sparkle/bin"
 [[ $(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$plist") == "$YAH_SPARKLE_PUBLIC_KEY" ]]
 [[ $(/usr/libexec/PlistBuddy -c 'Print :SURequireSignedFeed' "$plist") == true ]]
 [[ -x "$sparkle_tools/generate_appcast" && -x "$sparkle_tools/sign_update" ]]
-lipo "$app/Contents/MacOS/YaHMac" -verify_arch arm64 x86_64
-lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch arm64 x86_64
+lipo "$app/Contents/MacOS/YaHMac" -verify_arch arm64
+lipo "$app/Contents/MacOS/YaHMac" -verify_arch x86_64
+lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch arm64
+lipo "$app/Contents/Frameworks/Sparkle.framework/Sparkle" -verify_arch x86_64
 codesign --verify --deep --strict --verbose=2 "$app"
 
 notary_args=(--key "$work/notary.p8" --key-id "$YAH_MAC_NOTARY_KEY_ID" --issuer "$YAH_MAC_NOTARY_ISSUER_ID")
