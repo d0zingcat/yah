@@ -36,6 +36,9 @@ class YahController: IMKInputController {
               event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         let key = event.characters ?? ""
         if key.count == 1, let c = key.first, ("a"..."z").contains(c) {
+            #if canImport(Sparkle)
+            if Self.dictionaryReady { composition.prepareSession() }
+            #endif
             composition.append(c)
         } else {
             guard !composition.spelling.isEmpty else { return false }
@@ -89,10 +92,43 @@ class YahController: IMKInputController {
 
     // The composition test builds this controller without the updater.
     #if canImport(Sparkle)
+    private static var dictionaryReady = RimeDictionary.installed() != nil
+    private static var downloadingDictionary = false
+
+    static func downloadDictionary() {
+        guard !dictionaryReady, !downloadingDictionary else { return }
+        downloadingDictionary = true
+        Task { @MainActor in
+            defer { downloadingDictionary = false }
+            do {
+                try await RimeDictionary.install()
+                dictionaryReady = true
+            } catch {
+                NSLog("Rime Ice dictionary download failed: %@", error.localizedDescription)
+            }
+        }
+    }
+
+    @objc private func retryDictionaryDownload(_ sender: Any?) {
+        Self.downloadDictionary()
+    }
+
     override func menu() -> NSMenu! {
-        guard let updaterController else { return super.menu() }
         let menu = NSMenu()
         menu.autoenablesItems = false
+        if !Self.dictionaryReady {
+            let dictionaryItem = NSMenuItem(
+                title: Self.downloadingDictionary
+                    ? L10n.text("正在下载雾凇拼音词库…", "Downloading the Rime Ice Dictionary…")
+                    : L10n.text("下载雾凇拼音词库", "Download the Rime Ice Dictionary"),
+                action: #selector(retryDictionaryDownload(_:)),
+                keyEquivalent: ""
+            )
+            dictionaryItem.target = self
+            dictionaryItem.isEnabled = !Self.downloadingDictionary
+            menu.addItem(dictionaryItem)
+        }
+        guard let updaterController else { return menu.items.isEmpty ? super.menu() : menu }
         let checkForUpdatesItem = menu.addItem(
             withTitle: L10n.text("检查更新…", "Check for Updates…"),
             action: #selector(checkForUpdates(_:)),
@@ -125,6 +161,7 @@ let updaterController: SPUStandardUpdaterController? = {
 
     return SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
 }()
+YahController.downloadDictionary()
 withExtendedLifetime(terminationObserver) {
     app.run()
 }

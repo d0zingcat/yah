@@ -1,7 +1,7 @@
 import Foundation
 
 final class Composition {
-    private let session = YahRimeSession()
+    private var session = YahRimeSession()
     private var literal = ""
 
     private let offersEnglishMix: Bool
@@ -91,7 +91,15 @@ final class Composition {
         return Presentation(spelling: state.spelling, candidates: output, following: following)
     }
 
+    func prepareSession() {
+        guard session == nil, spelling.isEmpty, let engine = YahRimeSession() else { return }
+        engine.setOutputForm(outputForm)
+        session = engine
+        invalidateMixed()
+    }
+
     func useSchema(_ name: String) -> Bool {
+        prepareSession()
         guard session?.useSchema(name) == true else { return false }
         verbatim = ""
         isCommunityInput = false

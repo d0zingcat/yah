@@ -10,7 +10,7 @@ private enum SchemeImportError: LocalizedError {
         case .missing: L10n.text("文件夹顶层需要至少一个 .schema.yaml 方案文件。", "The folder must contain at least one .schema.yaml file at its top level.")
         case .invalid(let id): L10n.text("无法部署方案「\(id)」。请检查方案文件、词典和依赖是否齐全。",
                                        "Could not deploy the scheme “\(id)”. Check that its scheme file, dictionaries, and dependencies are present.")
-        case .unavailable: L10n.text("无法读取 YaH 内置的 Rime 数据。", "YaH could not read its built-in Rime data.")
+        case .unavailable: L10n.text("请先等待雾凇拼音词库下载完成。", "Wait for the Rime Ice dictionary to finish downloading.")
         }
     }
 }
@@ -33,11 +33,7 @@ private actor SchemeImporter {
             try? fm.removeItem(at: user)
             if !published { try? fm.removeItem(at: stage) }
         }
-        guard let plugins = Bundle.main.builtInPlugInsURL,
-              let keyboard = try fm.contentsOfDirectory(at: plugins, includingPropertiesForKeys: nil)
-                .compactMap({ Bundle(url: $0) }).first(where: { $0.bundleIdentifier == "dev.d0zingcat.yah.keyboard" }),
-              let bundled = keyboard.url(forResource: "RimeData", withExtension: nil)
-        else { throw SchemeImportError.unavailable }
+        guard let bundled = RimeDictionary.installed() else { throw SchemeImportError.unavailable }
         let ids = try CommunitySchemes.schemaIDs(in: source)
         guard !ids.isEmpty else { throw SchemeImportError.missing }
         for id in ids {

@@ -39,7 +39,7 @@ xcrun --sdk iphonesimulator swiftc -parse-as-library -O \
     -target "$(uname -m)-apple-ios16.0-simulator" -sdk "$sdk" \
     -I "$packages/checkouts/librime-xcframework/Sources/RimeHeaders/include" \
     "$repo/Shared/Localization.swift" "$repo/Shared/CommunitySchemes.swift" "$repo/Shared/RimeSession.swift" \
-    "$repo/Shared/Composition.swift" "$repo/Keyboard/ContextualRanking.swift" \
+    "$repo/Shared/RimeDictionary.swift" "$repo/Shared/Composition.swift" "$repo/Keyboard/ContextualRanking.swift" \
     "$tools_dir/Tests/ContextCheck.swift" "$rime/librime.a" -lc++ -o "$bundle/ContextCheck"
 codesign --force --sign - "$bundle"
 xcrun simctl install "$sim" "$bundle"

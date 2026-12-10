@@ -1,6 +1,6 @@
 # YaH
 
-YaH 是 iOS 中文键盘和 macOS 输入法。两端内置 Rime 雾凇拼音，可离线输入中文。iOS 版还支持语音听写。
+YaH 是 iOS 中文键盘和 macOS 输入法。两端在安装后下载 Rime 雾凇拼音词库，下载完成即可离线输入中文。iOS 版还支持语音听写。
 
 ## 界面预览
 
@@ -20,7 +20,7 @@ YaH 是 iOS 中文键盘和 macOS 输入法。两端内置 Rime 雾凇拼音，�
 ### iPhone 和 iPad
 
 1. 在设备上点击上方 TestFlight 图标打开公测邀请。测试版本通过 Apple 审核后，即可通过 TestFlight 安装。
-2. 前往「设置 → 通用 → 键盘 → 键盘 → 添加新键盘」，选择 YaH。
+2. 打开 YaH，等待雾凇拼音词库下载。前往「设置 → 通用 → 键盘 → 键盘 → 添加新键盘」，选择 YaH。
 3. 打开任意输入框，长按地球键切换到 YaH。输入 `nihao`，点候选词「你好」。
 
 ### macOS
@@ -29,6 +29,8 @@ YaH 是 iOS 中文键盘和 macOS 输入法。两端内置 Rime 雾凇拼音，�
 
 1. 点击上方 macOS 图标，下载并打开最新版本的 `.pkg` 安装包。
 2. 安装完成后，在「系统设置 → 键盘 → 文字输入 → 编辑」添加 YaH 输入源。如果列表中还没显示 YaH，注销并重新登录后再试。
+
+首次切换到 YaH 后会自动下载雾凇拼音词库。下载中断时，可在输入法菜单中选择「下载雾凇拼音词库」。
 
 YaH 会在后台检查并下载更新，在输入法退出时安装。切换至 YaH 后，也可以在菜单栏的输入法菜单中选择「检查更新…」。
 
@@ -58,7 +60,7 @@ YaH 会在后台检查并下载更新，在输入法退出时安装。切换至 
 
 [`Shared/RimeData`](Shared/RimeData) 内的雾凇拼音数据来自 [iDvel/rime-ice@927e1cf](https://github.com/iDvel/rime-ice/tree/927e1cf1d3eeb9bf4be85e3f684dba4dd485b6f6)，按 [GPL-3.0](Shared/RimeData/LICENSE) 分发。保留了全拼、英文混输、部件反查、Lua 和表情所需的文件。YaH 调整了 `default.yaml`，列出全拼、九宫格、小鹤双拼和自然码双拼方案，每页四个候选。简繁转换的配置和词典来自 [librime-xcframework 1.17.0-pack.10.0.0](https://github.com/ghostflyby/librime-xcframework/tree/1.17.0-pack.10.0.0/Sources/RimeOpenCCData)，许可见 [OpenCC copyright](Shared/RimeData/opencc/copyright)。
 
-`Shared/RimeData/build` 是用 librime 1.17.0 预部署的配置和词库。更新上游数据后，用同版本的 `rime_deployer` 在空目录里重新部署，再替换 `build` 中的文件。预部署使 iOS 键盘不必在启动时编译词库。
+`Shared/RimeData/build` 是用 librime 1.17.0 预部署的配置和词库。更新上游数据后，用同版本的 `rime_deployer` 在空目录里重新部署，再替换 `build` 中的文件。预部署使键盘可以直接读取下载后的词库。应用内保留配置、Lua、OpenCC 和中英混输资源，词库文件按 [下载清单](Shared/RimeData/download.json) 中固定的 YaH GitHub 提交下载。更新词库或方案配置后，先将对应的 RimeData 提交发布到公开仓库，再执行 `python3 Tools/rime-download-manifest.py <commit>` 更新清单。
 
 ```sh
 data="$PWD/Shared/RimeData"

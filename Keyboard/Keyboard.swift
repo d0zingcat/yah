@@ -443,7 +443,7 @@ final class KeyboardController: UIInputViewController {
         if composition.useSchema(initialSchemaID) {
             scheme = initialScheme; activeRimeSchemaID = initialSchemaID
         } else {
-            activeRimeSchemaID = Scheme.full.rawValue
+            scheme = initialScheme
         }
         VoiceDebugLog.info("KB", "viewDidLoad scheme=\(scheme.rawValue) activeSchema=\(activeRimeSchemaID ?? "nil") fullAccess=\(hasFullAccess)")
         composition.setOutputForm(outputForm)
@@ -995,8 +995,7 @@ final class KeyboardController: UIInputViewController {
            activateCommunity(saved) { rebuild(); return }
         if communityID != nil || saved != nil {
             if !switchToBuiltInScheme(scheme) {
-                let targetSchema = effectiveRimeSchemaID(for: scheme)
-                activeRimeSchemaID = targetSchema
+                activeRimeSchemaID = nil
                 communityID = nil
                 composition.setOutputForm(outputForm)
                 UserDefaults.standard.removeObject(forKey: "communitySchema")
@@ -1885,7 +1884,7 @@ final class KeyboardController: UIInputViewController {
         let raw = composition.spelling
         edgeTouches.removeAll { !raw.hasPrefix($0.prefix) }
         guard !composition.isVerbatim, !edgeTouches.isEmpty, (3...48).contains(raw.count),
-              communityID == nil, !english, page == .letters, composition.displaySpelling == raw,
+              activeRimeSchemaID != nil, communityID == nil, !english, page == .letters, composition.displaySpelling == raw,
               let engine = correctionSession else { return [] }
 
         let targetSchema = effectiveRimeSchemaID(for: scheme)
@@ -2072,8 +2071,11 @@ final class KeyboardController: UIInputViewController {
         let firstPage = presentation.candidates
         let corrections = correctionCandidates(excluding: firstPage)
         performImmediateCandidateUpdate {
-            spelling.text = spellingText
-            spelling.isHidden = spellingText.isEmpty
+            let hint = activeRimeSchemaID == nil && spellingText.isEmpty
+                ? L10n.text("打开 YaH 下载拼音词库", "Open YaH to download the dictionary")
+                : spellingText
+            spelling.text = hint
+            spelling.isHidden = hint.isEmpty
             var poolIndex = 0
             for (i, word) in firstPage.enumerated() {
                 let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate

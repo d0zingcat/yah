@@ -8,6 +8,94 @@
 	<string>56</string>
 	<key>objects</key>
 	<dict>
+		<key>CA1500000000000000000001</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Shared/RimeDictionary.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>CA1500000000000000000002</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>CA1500000000000000000001</string>
+		</dict>
+		<key>CA1500000000000000000003</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>CA1500000000000000000001</string>
+		</dict>
+		<key>CA1500000000000000000004</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>CA1500000000000000000001</string>
+		</dict>
+		<key>CA1500000000000000000005</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXShellScriptBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array/>
+			<key>alwaysOutOfDate</key>
+			<integer>1</integer>
+			<key>inputPaths</key>
+			<array>
+				<string>$(SRCROOT)/Shared/RimeData</string>
+				<string>$(SRCROOT)/Tools/copy-rime-resources.sh</string>
+			</array>
+			<key>outputPaths</key>
+			<array>
+				<string>$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/RimeData</string>
+			</array>
+			<key>name</key>
+			<string>Copy Rime Resources</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+			<key>shellPath</key>
+			<string>/bin/bash</string>
+			<key>shellScript</key>
+			<string>/bin/bash "$SCRIPT_INPUT_FILE_1"</string>
+		</dict>
+		<key>CA1500000000000000000006</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXShellScriptBuildPhase</string>
+			<key>buildActionMask</key>
+			<integer>2147483647</integer>
+			<key>files</key>
+			<array/>
+			<key>alwaysOutOfDate</key>
+			<integer>1</integer>
+			<key>inputPaths</key>
+			<array>
+				<string>$(SRCROOT)/Shared/RimeData</string>
+				<string>$(SRCROOT)/Tools/copy-rime-resources.sh</string>
+			</array>
+			<key>outputPaths</key>
+			<array>
+				<string>$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/RimeData</string>
+			</array>
+			<key>name</key>
+			<string>Copy Rime Resources</string>
+			<key>runOnlyForDeploymentPostprocessing</key>
+			<integer>0</integer>
+			<key>shellPath</key>
+			<string>/bin/bash</string>
+			<key>shellScript</key>
+			<string>/bin/bash "$SCRIPT_INPUT_FILE_1"</string>
+		</dict>
 		<key>000000000000000000000001</key>
 		<dict>
 			<key>isa</key>
@@ -86,6 +174,7 @@
 				<string>000000000000000000000006</string>
 				<string>000000000000000000000007</string>
 				<string>00000000000000000000002A</string>
+				<string>CA1500000000000000000002</string>
 				<string>F60000000000000000000002</string>
 				<string>F50000000000000000000002</string>
 				<string>F80000000000000000000002</string>
@@ -196,6 +285,7 @@
 				<string>000000000000000000000008</string>
 				<string>00000000000000000000002E</string>
 				<string>00000000000000000000002F</string>
+				<string>CA1500000000000000000005</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -257,6 +347,7 @@
 				<string>00000000000000000000000F</string>
 				<string>F100000000000000000000C3</string>
 				<string>000000000000000000000032</string>
+				<string>CA1500000000000000000003</string>
 				<string>000000000000000000000069</string>
 				<string>000000000000000000000072</string>
 				<string>00000000000000000000007C</string>
@@ -377,6 +468,7 @@
 				<string>000000000000000000000010</string>
 				<string>000000000000000000000036</string>
 				<string>000000000000000000000037</string>
+				<string>CA1500000000000000000006</string>
 			</array>
 			<key>buildRules</key>
 			<array/>
@@ -429,6 +521,7 @@
 				<string>00000000000000000000006A</string>
 				<string>000000000000000000000071</string>
 				<string>000000000000000000000074</string>
+				<string>CA1500000000000000000004</string>
 				<string>F20000000000000000000004</string>
 				<string>F30000000000000000000002</string>
 				<string>F30000000000000000000004</string>
@@ -623,7 +716,7 @@
 				<string>00000000000000000000000D</string>
 				<string>000000000000000000000015</string>
 				<string>000000000000000000000026</string>
-				<string>000000000000000000000027</string>
+				<string>CA1500000000000000000001</string>
 				<string>000000000000000000000038</string>
 				<string>000000000000000000000039</string>
 				<string>00000000000000000000003A</string>
@@ -749,17 +842,6 @@
 			<key>sourceTree</key>
 			<string>&lt;group&gt;</string>
 		</dict>
-		<key>000000000000000000000027</key>
-		<dict>
-			<key>isa</key>
-			<string>PBXFileReference</string>
-			<key>lastKnownFileType</key>
-			<string>folder</string>
-			<key>path</key>
-			<string>Shared/RimeData</string>
-			<key>sourceTree</key>
-			<string>&lt;group&gt;</string>
-		</dict>
 		<key>000000000000000000000028</key>
 		<dict>
 			<key>isa</key>
@@ -799,13 +881,6 @@
 			<key>productRef</key>
 			<string>000000000000000000000029</string>
 		</dict>
-		<key>00000000000000000000002D</key>
-		<dict>
-			<key>fileRef</key>
-			<string>000000000000000000000027</string>
-			<key>isa</key>
-			<string>PBXBuildFile</string>
-		</dict>
 		<key>00000000000000000000002E</key>
 		<dict>
 			<key>buildActionMask</key>
@@ -827,7 +902,6 @@
 			<integer>2147483647</integer>
 			<key>files</key>
 			<array>
-				<string>00000000000000000000002D</string>
 				<string>A91C78F4E6384C6DA4200003</string>
 				<string>A91C78F4E6384C6DA4200004</string>
 			</array>
@@ -875,13 +949,6 @@
 			<key>productRef</key>
 			<string>000000000000000000000031</string>
 		</dict>
-		<key>000000000000000000000035</key>
-		<dict>
-			<key>fileRef</key>
-			<string>000000000000000000000027</string>
-			<key>isa</key>
-			<string>PBXBuildFile</string>
-		</dict>
 		<key>000000000000000000000036</key>
 		<dict>
 			<key>buildActionMask</key>
@@ -902,7 +969,6 @@
 			<integer>2147483647</integer>
 			<key>files</key>
 			<array>
-				<string>000000000000000000000035</string>
 				<string>F100000000000000000000C4</string>
 				<string>F50000000000000000000029</string>
 			</array>

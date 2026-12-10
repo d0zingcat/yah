@@ -1,0 +1,100 @@
+{
+  "revision": "8085a4b70681f05c6bd515997d1a0878eff014ec",
+  "files": [
+    {
+      "path": "build/melt_eng.prism.bin",
+      "size": 8554840,
+      "sha256": "1f844a4d2b79832e76df904199e81467c509be869532c9c11b23c8f5f17aae34"
+    },
+    {
+      "path": "build/melt_eng.reverse.bin",
+      "size": 246064,
+      "sha256": "cfb2f31456d472a11d3a8140215f06eb6e416d784bf6faab7fca5c23936db403"
+    },
+    {
+      "path": "build/melt_eng.table.bin",
+      "size": 642916,
+      "sha256": "62b62f5c299367d8368d424c3e22ed230a3e0f8f3e675e8683f62ac5deb280b4"
+    },
+    {
+      "path": "build/radical_pinyin.prism.bin",
+      "size": 2488672,
+      "sha256": "b5028cc23b1d051896e9af210cf705a204780785bcbffca1942522741bd11fbb"
+    },
+    {
+      "path": "build/radical_pinyin.reverse.bin",
+      "size": 963180,
+      "sha256": "578cb1673dc4563a32d6f082b2ee06095ecc3b3ecaae15aece4d240dba70168d"
+    },
+    {
+      "path": "build/radical_pinyin.table.bin",
+      "size": 2319996,
+      "sha256": "e1b41a3a444d5028e6b25cfe52d686e64efbb4e5aeeedef5892f7571cdbddd75"
+    },
+    {
+      "path": "build/rime_ice.prism.bin",
+      "size": 40032,
+      "sha256": "e6d755cfce972be9a8eb156b6e783f38683046e4d2e0e9f50bbab2cd718facc5"
+    },
+    {
+      "path": "build/rime_ice.reverse.bin",
+      "size": 57524,
+      "sha256": "2178de6a2b2f1cab956a1843a8dcf322653c943a86bbc56dfd5cbe2fcc4d0729"
+    },
+    {
+      "path": "build/rime_ice.table.bin",
+      "size": 60663012,
+      "sha256": "7e5798451361276135a37dde726dc3813fd947c41be48126aefd9f8619933260"
+    },
+    {
+      "path": "build/yah_t9.prism.bin",
+      "size": 12384,
+      "sha256": "a3a78970a3225f80302af0ffe8dcba78749fbfb4765755b0a192f5cf7aeb3093"
+    },
+    {
+      "path": "build/yah_xiaohe.prism.bin",
+      "size": 14968,
+      "sha256": "3d592907e6bb83146d62fc671c411d317ed131f611dfc1a170f08c0d7c253c31"
+    },
+    {
+      "path": "build/yah_ziranma.prism.bin",
+      "size": 15208,
+      "sha256": "77bba72c506b2b2d4002eabea05cb59a1ef0a0446a03dc75dcee2248f40f4f09"
+    },
+    {
+      "path": "cn_dicts/41448.dict.yaml",
+      "size": 387353,
+      "sha256": "39102601365554433396fa64947010f5a15e7a2c27d22f6cce4d80775919e7bc"
+    },
+    {
+      "path": "cn_dicts/8105.dict.yaml",
+      "size": 115728,
+      "sha256": "1f9a42b91dea6982baee2551981780271aeffd78876662b9c9f324e56b37b120"
+    },
+    {
+      "path": "cn_dicts/base.dict.yaml",
+      "size": 16609062,
+      "sha256": "c1f07daa4680a437a04169211e4a80b19923fd61cff322753d3ee98a7e1bffc8"
+    },
+    {
+      "path": "cn_dicts/ext.dict.yaml",
+      "size": 11923503,
+      "sha256": "f713d82f5a3c38bf955fef631353c6bd08c3e1ae6674d7db0c4f286480d760a1"
+    },
+    {
+      "path": "cn_dicts/others.dict.yaml",
+      "size": 17454,
+      "sha256": "c7475d773e619f61b88d47fa8ec789aba02aa0d1c98edaed309e53487b048b32"
+    },
+    {
+      "path": "cn_dicts/tencent.dict.yaml",
+      "size": 17339328,
+      "sha256": "af31db5df83239e50ee6da015ab5801953be544117fcf7419988ca315f55102b"
+    },
+    {
+      "path": "radical_pinyin.dict.yaml",
+      "size": 2167717,
+      "sha256": "298bb907aff1d17fdc34e097f35dcfd3547e8a28d2640fa2c87340ce7e2ce058"
+    }
+  ]
+}

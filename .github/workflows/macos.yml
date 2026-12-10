@@ -38,7 +38,9 @@ jobs:
           payload="$work/expanded/YaHMac-component.pkg/Payload/YaHMac.app"
           cmp "$app/Contents/MacOS/YaHMac" "$payload/Contents/MacOS/YaHMac"
           codesign --verify --deep --strict "$payload"
-          bash Tests/MacComposition/run.sh "$work/DerivedData/SourcePackages" "$app/Contents/Resources/RimeData"
+          test -f "$payload/Contents/Resources/RimeData/download.json"
+          test ! -e "$payload/Contents/Resources/RimeData/build/rime_ice.table.bin"
+          bash Tests/MacComposition/run.sh "$work/DerivedData/SourcePackages" Shared/RimeData
 
   release:
     name: Publish signed macOS release

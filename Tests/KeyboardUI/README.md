@@ -5,7 +5,7 @@
 ## 首次配置
 
 1. 启动一台 iPhone 模拟器，关闭 Simulator 菜单 **I/O → Keyboard → Connect Hardware Keyboard**。测试中的系统键盘切换器使用英文标签，建议选用英语系统。
-2. 在仓库根目录运行 `Tests/KeyboardUI/run.sh --install` 安装 YaH。在模拟器的 **Settings → General → Keyboard → Keyboards → Add New Keyboard** 中添加 **YaH**，打开 YaH 主应用一次。
+2. 在仓库根目录运行 `Tests/KeyboardUI/run.sh --install` 安装 YaH。在模拟器的 **Settings → General → Keyboard → Keyboards → Add New Keyboard** 中添加 **YaH**，打开 YaH 主应用，等待雾凇拼音词库下载完成。
 3. 在普通文本框里用地球键选中 YaH。使用内置全拼和简体开始测试。运行完整套件或 `VoiceUI` 前，在 **Settings → General → Keyboard → Keyboards → YaH** 中关闭 **Allow Full Access**。语音入口用例依赖此设置来验证权限提示。
 
 ## 运行

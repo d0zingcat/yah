@@ -82,6 +82,9 @@ private struct YahRootView: View {
     @State private var selectedTab = Destination.typing
     @State private var dictationPath: [VoiceDestination] = []
     @State private var incomingVoiceURL: URL?
+    @State private var dictionaryReady = RimeDictionary.installed() != nil
+    @State private var downloadingDictionary = false
+    @State private var dictionaryError: String?
 
     var body: some View {
         Group {
@@ -96,6 +99,10 @@ private struct YahRootView: View {
                 .transition(.opacity)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !dictionaryReady { dictionaryStatus }
+        }
+        .task { downloadDictionary() }
         .environment(\.locale, L10n.locale(for: interfaceLanguage))
         .animation(.easeInOut(duration: 0.25), value: onboardingCompleted)
         .onAppear {
@@ -120,6 +127,39 @@ private struct YahRootView: View {
         }
         .onChange(of: onboardingCompleted) { if $0 { ensureKeyboardTicket() } }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in refreshKeyboardActivation() }
+    }
+
+    private var dictionaryStatus: some View {
+        HStack {
+            if let dictionaryError {
+                VStack(alignment: .leading) {
+                    Text(L10n.text("雾凇拼音词库下载失败", "Couldn’t download the Rime Ice dictionary"))
+                    Text(dictionaryError).font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(L10n.text("重试", "Retry"), action: downloadDictionary)
+            } else {
+                ProgressView()
+                Text(L10n.text("正在下载雾凇拼音词库…", "Downloading the Rime Ice dictionary…"))
+            }
+        }
+        .font(.subheadline)
+        .frame(maxWidth: .infinity)
+        .padding()
+        .background(.regularMaterial)
+    }
+
+    private func downloadDictionary() {
+        guard !dictionaryReady, !downloadingDictionary else { return }
+        downloadingDictionary = true
+        dictionaryError = nil
+        Task {
+            defer { downloadingDictionary = false }
+            do {
+                try await RimeDictionary.install()
+                dictionaryReady = true
+            } catch { dictionaryError = error.localizedDescription }
+        }
     }
 
     @ViewBuilder

@@ -54,7 +54,7 @@ final class YahRimeSession {
     // All callers are keyboard / input-method controllers on the main thread.
     static func configure(community: URL? = nil) -> Bool {
         let fm = FileManager.default
-        guard let data = community ?? Bundle.main.url(forResource: "RimeData", withExtension: nil),
+        guard let data = community ?? RimeDictionary.installed(),
               let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return false }
         if directory == data {
             #if os(iOS)
