@@ -1706,6 +1706,15 @@ final class KeyboardController: UIInputViewController {
         return key
     }
 
+    private func performImmediateCandidateUpdate(_ updates: () -> Void) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        UIView.performWithoutAnimation {
+            updates()
+        }
+    }
+
     private func candidateButton(at index: Int, title: String, style: KeyStyle = .candidate,
                                  foregroundColor: UIColor? = nil,
                                  action: @escaping (KeyboardController) -> Void) -> CandidateStripButton {
@@ -1727,14 +1736,25 @@ final class KeyboardController: UIInputViewController {
         }
         let fill = style == .preferredCandidate ? Self.preferredCandidateFill : .clear
         let ink = foregroundColor ?? (style == .preferredCandidate ? YahTheme.accentUIColor : .label)
-        button.configuredFont = keyFont(style)
+        let targetFont = keyFont(style)
+        let targetBackground: UIColor = button.isHighlighted ? .systemGray2 : fill
+        let fontChanged = button.configuredFont != targetFont
+        button.configuredFont = targetFont
         button.normalBackgroundColor = fill
         if var config = button.configuration {
-            config.title = title
-            config.baseForegroundColor = ink
-            config.background.backgroundColor = button.isHighlighted ? .systemGray2 : fill
-            button.configuration = config
+            let configChanged = config.title != title
+                || config.baseForegroundColor != ink
+                || config.background.backgroundColor != targetBackground
+                || fontChanged
+            if configChanged {
+                config.title = title
+                config.baseForegroundColor = ink
+                config.background.backgroundColor = targetBackground
+                button.configuration = config
+            }
         }
+        button.layer.removeAllAnimations()
+        button.titleLabel?.layer.removeAllAnimations()
         button.accessibilityAttributedValue = nil
         button.accessibilityAttributedLabel = nil
         button.accessibilityLanguage = nil
@@ -2037,60 +2057,66 @@ final class KeyboardController: UIInputViewController {
         candidateScroll.setContentOffset(.zero, animated: false)
         if !settingsPanel.isHidden { refreshSettingsPanel() }
         if english {
-            spelling.isHidden = true
-            refreshEnglishCompletions()
+            performImmediateCandidateUpdate {
+                spelling.isHidden = true
+                refreshEnglishCompletions()
+            }
             return
         }
         let presentation = composition.presentation(followingLimit: 16)
         let displayed = presentation.spelling
-        spelling.text = nineKeys ? displayed.map { key in
+        let spellingText = nineKeys ? displayed.map { key in
             guard let ascii = key.asciiValue, (65...72).contains(ascii) else { return String(key) }
             return String(ascii - 63)
         }.joined() : displayed
-        spelling.isHidden = spelling.text?.isEmpty != false
         let firstPage = presentation.candidates
         let corrections = correctionCandidates(excluding: firstPage)
-        var poolIndex = 0
-        for (i, word) in firstPage.enumerated() {
-            let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate
-            let choice = candidateButton(at: poolIndex, title: word, style: style) { keyboard in
-                if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
-            }
-            poolIndex += 1
-            if i == 0 {
-                choice.accessibilityAttributedValue = NSAttributedString(
-                    string: L10n.text("首选", "Preferred"),
-                    attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
-                )
-                choice.accessibilityIdentifier = "candidate-strip-preferred-word:\(word)"
-                for match in corrections {
-                    let correction = candidateButton(at: poolIndex, title: match.word, foregroundColor: .systemIndigo) { keyboard in
-                        guard keyboard.composition.spelling == displayed else { return }
-                        keyboard.edgeTouches.removeAll()
-                        keyboard.composition.clear()
-                        for key in match.code { keyboard.composition.append(key) }
-                        if let text = keyboard.composition.selectNative(at: 0) { keyboard.commitTypedText(text) }
-                    }
-                    poolIndex += 1
-                    let label = NSMutableAttributedString(
-                        string: L10n.text("纠错候选，", "Correction, "),
+        performImmediateCandidateUpdate {
+            spelling.text = spellingText
+            spelling.isHidden = spellingText.isEmpty
+            var poolIndex = 0
+            for (i, word) in firstPage.enumerated() {
+                let style: KeyStyle = i == 0 ? .preferredCandidate : .candidate
+                let choice = candidateButton(at: poolIndex, title: word, style: style) { keyboard in
+                    if let selected = keyboard.composition.select(i) { keyboard.commitTypedText(selected) }
+                }
+                poolIndex += 1
+                if i == 0 {
+                    choice.accessibilityAttributedValue = NSAttributedString(
+                        string: L10n.text("首选", "Preferred"),
                         attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
                     )
-                    label.append(NSAttributedString(string: match.word))
-                    correction.accessibilityAttributedLabel = label
+                    choice.accessibilityIdentifier = "candidate-strip-preferred-word:\(word)"
+                    for match in corrections {
+                        let correction = candidateButton(at: poolIndex, title: match.word, foregroundColor: .systemIndigo) { keyboard in
+                            guard keyboard.composition.spelling == displayed else { return }
+                            keyboard.edgeTouches.removeAll()
+                            keyboard.composition.clear()
+                            for key in match.code { keyboard.composition.append(key) }
+                            if let text = keyboard.composition.selectNative(at: 0) { keyboard.commitTypedText(text) }
+                        }
+                        poolIndex += 1
+                        let label = NSMutableAttributedString(
+                            string: L10n.text("纠错候选，", "Correction, "),
+                            attributes: [.accessibilitySpeechLanguage: L10n.language.rawValue]
+                        )
+                        label.append(NSAttributedString(string: match.word))
+                        correction.accessibilityAttributedLabel = label
+                    }
+                } else {
+                    choice.accessibilityIdentifier = "candidate-strip-first-page-word:\(i):\(word)"
                 }
-            } else {
-                choice.accessibilityIdentifier = "candidate-strip-first-page-word:\(i):\(word)"
             }
-        }
-        for (index, word) in presentation.following where !corrections.contains(where: { $0.word == word }) {
-            let choice = candidateButton(at: poolIndex, title: word) { keyboard in
-                if let selected = keyboard.composition.selectNative(at: index) { keyboard.commitTypedText(selected) }
+            for (index, word) in presentation.following where !corrections.contains(where: { $0.word == word }) {
+                let choice = candidateButton(at: poolIndex, title: word) { keyboard in
+                    if let selected = keyboard.composition.selectNative(at: index) { keyboard.commitTypedText(selected) }
+                }
+                poolIndex += 1
+                choice.accessibilityIdentifier = "candidate-strip-later-word"
             }
-            poolIndex += 1
-            choice.accessibilityIdentifier = "candidate-strip-later-word"
+            hideUnusedCandidateButtons(from: poolIndex)
+            suggestions.layoutIfNeeded()
         }
-        hideUnusedCandidateButtons(from: poolIndex)
     }
 
     private func englishCompletionContext() -> (prefix: String, after: String?)? {
@@ -2105,23 +2131,30 @@ final class KeyboardController: UIInputViewController {
     private func refreshEnglishCompletions() {
         guard let document, let (prefix, _) = englishCompletionContext() else {
             englishTyping.clear()
-            hideUnusedCandidateButtons(from: 0)
+            performImmediateCandidateUpdate {
+                hideUnusedCandidateButtons(from: 0)
+                suggestions.layoutIfNeeded()
+            }
             return
         }
-        var poolIndex = 0
-        for (index, word) in englishTyping.completions(for: prefix).enumerated() {
-            let choice = candidateButton(at: poolIndex, title: word, style: index == 0 ? .preferredCandidate : .candidate) { keyboard in
-                guard keyboard.currentDocumentID == document, let context = keyboard.englishCompletionContext(),
-                      context.prefix == prefix else { return }
-                let suffix = String(word.dropFirst(prefix.count))
-                keyboard.englishShiftOverride = nil
-                keyboard.commitTypedText(suffix + (context.after?.isEmpty != false ? " " : ""))
+        let completions = englishTyping.completions(for: prefix)
+        performImmediateCandidateUpdate {
+            var poolIndex = 0
+            for (index, word) in completions.enumerated() {
+                let choice = candidateButton(at: poolIndex, title: word, style: index == 0 ? .preferredCandidate : .candidate) { keyboard in
+                    guard keyboard.currentDocumentID == document, let context = keyboard.englishCompletionContext(),
+                          context.prefix == prefix else { return }
+                    let suffix = String(word.dropFirst(prefix.count))
+                    keyboard.englishShiftOverride = nil
+                    keyboard.commitTypedText(suffix + (context.after?.isEmpty != false ? " " : ""))
+                }
+                poolIndex += 1
+                choice.accessibilityIdentifier = "english-completion:\(word)"
+                choice.accessibilityLanguage = "en"
             }
-            poolIndex += 1
-            choice.accessibilityIdentifier = "english-completion:\(word)"
-            choice.accessibilityLanguage = "en"
+            hideUnusedCandidateButtons(from: poolIndex)
+            suggestions.layoutIfNeeded()
         }
-        hideUnusedCandidateButtons(from: poolIndex)
     }
 }
 
