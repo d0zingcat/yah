@@ -101,6 +101,7 @@ private struct YahRootView: View {
         .onAppear {
             refreshKeyboardActivation()
             if onboardingCompleted { ensureKeyboardTicket() }
+            Task { await HostedDeviceAuth.refreshForStoredConfiguration() }
         }
         .onOpenURL { url in
             guard url.scheme == VoiceHandoff.urlScheme else { return }
@@ -115,8 +116,13 @@ private struct YahRootView: View {
         }
         .onReceive(voiceLaunch.$request.compactMap { $0 }) { _ in openDictation() }
         .onChange(of: scenePhase) { phase in
-            if phase == .active { CrashDiagnostics.markActive(); refreshKeyboardActivation() }
-            else if phase == .background { CrashDiagnostics.markInactive() }
+            if phase == .active {
+                CrashDiagnostics.markActive()
+                refreshKeyboardActivation()
+                Task { await HostedDeviceAuth.refreshForStoredConfiguration() }
+            } else if phase == .background {
+                CrashDiagnostics.markInactive()
+            }
         }
         .onChange(of: onboardingCompleted) { if $0 { ensureKeyboardTicket() } }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in refreshKeyboardActivation() }
@@ -460,6 +466,9 @@ private struct VoiceSetupView: View {
     @State private var toastTask: Task<Void, Never>?
     @State private var validationError: StatusMessage?
     @State private var validationSnapshot: VoiceConfiguration?
+    @State private var hostedConsentAction: HostedConsentAction?
+    @State private var hostedQuota: HostedQuota?
+    private enum HostedConsentAction { case select, save }
     @Binding var path: [VoiceDestination]
     @Binding var incomingURL: URL?
     let isSelected: Bool
@@ -635,13 +644,17 @@ private struct VoiceSetupView: View {
 
             Section {
                 Picker(L10n.text("服务商", "Provider"), selection: Binding(
-                    get: { configuration.provider }, set: { configuration.switchProvider(to: $0) }
+                    get: { configuration.provider }, set: { selectProvider($0) }
                 )) {
                     ForEach(VoiceConfiguration.Provider.allCases) { Text($0.displayName).tag($0) }
                 }
-                SecureField(configuration.provider.apiKeyPlaceholder, text: $configuration.apiKey).rawCodeInput()
-                TextField(L10n.text("转写接口地址", "Transcription endpoint"), text: $configuration.endpoint).rawCodeInput().keyboardType(.URL)
-                TextField(L10n.text("模型", "Model"), text: $configuration.model).rawCodeInput()
+                if configuration.isHosted {
+                    hostedInfo
+                } else {
+                    SecureField(configuration.provider.apiKeyPlaceholder, text: $configuration.apiKey).rawCodeInput()
+                    TextField(L10n.text("转写接口地址", "Transcription endpoint"), text: $configuration.endpoint).rawCodeInput().keyboardType(.URL)
+                    TextField(L10n.text("模型", "Model"), text: $configuration.model).rawCodeInput()
+                }
                 TextField(L10n.text("语言代码（可选，如 zh / en）", "Language code (optional, e.g. zh or en)"), text: $configuration.language).rawCodeInput()
                 if configuration.supportsTranscriptCleanup {
                     Toggle(isOn: $configuration.polishTranscript) {
@@ -660,7 +673,11 @@ private struct VoiceSetupView: View {
                 Button { saveConfiguration() } label: { saveButtonLabel }
                 Button(L10n.text("清除配置", "Clear configuration"), role: .destructive) { clearConfiguration() }
             } footer: {
-                Text(L10n.text("API Key 保存在此设备的 Keychain。转写时，录音和密钥都会发送到已保存的接口地址。", "Your API key is stored in this device’s Keychain. During transcription, YaH sends your recording and API key to the saved endpoint."))
+                if configuration.isHosted {
+                    Text(L10n.text("使用托管转写时，录音会上传到 YaH 服务器并转发给 ElevenLabs，你的设备上不需要 API Key。", "With hosted transcription, recordings are uploaded to YaH’s server and forwarded to ElevenLabs. No API key is needed on this device."))
+                } else {
+                    Text(L10n.text("API Key 保存在此设备的 Keychain。转写时，录音和密钥都会发送到已保存的接口地址。", "Your API key is stored in this device’s Keychain. During transcription, YaH sends your recording and API key to the saved endpoint."))
+                }
             }
             .disabled(phase != .idle)
 
@@ -679,6 +696,22 @@ private struct VoiceSetupView: View {
                 validationSnapshot = nil
             }
         }
+        .alert(
+                L10n.text("使用 YaH 托管转写", "Use YaH Hosted Transcription"),
+                isPresented: Binding(
+                    get: { hostedConsentAction != nil },
+                    set: { if !$0 { hostedConsentAction = nil } }
+                )
+            ) {
+                Button(L10n.text("同意并使用", "Agree and Use")) { acceptHostedConsent() }
+                Button(L10n.text("取消", "Cancel"), role: .cancel) { hostedConsentAction = nil }
+            } message: {
+                Text(L10n.text(
+                    "你的录音会上传到 YaH 的服务器，并转发给 ElevenLabs 进行转写。YaH 不会保存录音，转写同时受 ElevenLabs 隐私政策约束。每台设备每天约有 10 分钟免费额度。",
+                    "Your recordings are uploaded to YaH’s server and forwarded to ElevenLabs for transcription. YaH does not store them, and ElevenLabs’ policies also apply. Each device gets about 10 minutes of free transcription per day."
+                ))
+            }
+        .task(id: configuration.isHosted) { await refreshHostedStatus() }
     }
 
     private func showSetupHint(includeReturnNote: Bool) {
@@ -922,9 +955,12 @@ private struct VoiceSetupView: View {
             show(message, succeeded: false)
         }
         do {
-            guard let stored = try VoiceConfigurationStore.load(),
-                  !stored.apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let stored = try VoiceConfigurationStore.load() else {
                 throw VoiceTranscriptionError.missingAPIKey
+            }
+            if let readiness = stored.readinessError() {
+                if readiness == .hostedTokenMissing { Task { await HostedDeviceAuth.refreshForStoredConfiguration() } }
+                throw readiness
             }
             if stored != configuration {
                 if forKeyboard || requestedID != nil {
@@ -1053,6 +1089,8 @@ private struct VoiceSetupView: View {
         }
         do {
             guard let stored = try VoiceConfigurationStore.load() else { throw VoiceTranscriptionError.missingAPIKey }
+            if stored.isHosted { try? await HostedDeviceAuth.refreshIfNeeded() }
+            if let readiness = stored.readinessError() { throw readiness }
             let provider = VoiceTranscriptionProviderFactory.make(for: stored)
             let result = try await withThrowingTaskGroup(of: String.self) { group in
                 group.addTask {
@@ -1119,23 +1157,86 @@ private struct VoiceSetupView: View {
         catch { show(.init(error), succeeded: false) }
     }
 
-    private func saveConfiguration() {
-        guard saveState == .idle else { return }
-        for keyPath in [\.endpoint, \.apiKey, \.model, \.language] as [WritableKeyPath<VoiceConfiguration, String>] {
-            configuration[keyPath: keyPath] = configuration[keyPath: keyPath].trimmingCharacters(in: .whitespacesAndNewlines)
+    @ViewBuilder
+    private var hostedInfo: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let quota = hostedQuota {
+                let minutes = Int((Double(quota.deviceRemainingSeconds) / 60).rounded(.up))
+                Text(L10n.text("今日剩余额度：约 \(minutes) 分钟", "Remaining today: about \(minutes) min"))
+                    .font(.subheadline.weight(.medium))
+            } else {
+                Text(L10n.text("今日剩余额度：每天约 10 分钟", "Daily quota: about 10 minutes"))
+                    .font(.subheadline.weight(.medium))
+            }
+            Text(L10n.text("隐私说明：录音会上传到 YaH 服务器并转发给 ElevenLabs 转写，YaH 不保存录音；同时受 ElevenLabs 政策约束。", "Privacy: recordings are uploaded to YaH’s server and forwarded to ElevenLabs. YaH does not store them, and ElevenLabs’ policies apply."))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
-        guard configuration.hasValidEndpoint else { failSave(.init("请输入有效的 HTTPS 接口地址。", "Enter a valid HTTPS endpoint.")); return }
-        guard !configuration.apiKey.isEmpty else {
-            let name = configuration.provider.displayName
-            failSave(.init("请输入 \(name) API Key。", "Enter your \(name) API key."))
+    }
+
+    private func selectProvider(_ provider: VoiceConfiguration.Provider) {
+        if provider == .yahHosted, !HostedConsent.isGranted() {
+            hostedConsentAction = .select
             return
         }
-        guard !configuration.model.isEmpty else { failSave(.init("请输入转写模型。", "Enter a transcription model.")); return }
+        configuration.switchProvider(to: provider)
+    }
+
+    private func acceptHostedConsent() {
+        let action = hostedConsentAction
+        hostedConsentAction = nil
+        HostedConsent.setGranted(true)
+        switch action {
+        case .select:
+            configuration.switchProvider(to: .yahHosted)
+        case .save:
+            saveConfiguration()
+        case nil:
+            break
+        }
+    }
+
+    private func refreshHostedStatus() async {
+        guard configuration.isHosted, HostedConsent.isGranted() else {
+            hostedQuota = nil
+            return
+        }
+        try? await HostedDeviceAuth.refreshIfNeeded()
+        hostedQuota = await HostedDeviceAuth.fetchQuota()
+    }
+
+    private func saveConfiguration() {
+        guard saveState == .idle else { return }
+        configuration.language = configuration.language.trimmingCharacters(in: .whitespacesAndNewlines)
+        if configuration.isHosted {
+            guard HostedConsent.isGranted() else {
+                hostedConsentAction = .save
+                return
+            }
+        } else {
+            configuration.endpoint = configuration.endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            configuration.apiKey = configuration.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            configuration.model = configuration.model.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard configuration.hasValidEndpoint else {
+                failSave(.init("请输入有效的 HTTPS 接口地址。", "Enter a valid HTTPS endpoint."))
+                return
+            }
+            guard !configuration.apiKey.isEmpty else {
+                let name = configuration.provider.displayName
+                failSave(.init("请输入 \(name) API Key。", "Enter your \(name) API key."))
+                return
+            }
+            guard !configuration.model.isEmpty else {
+                failSave(.init("请输入转写模型。", "Enter a transcription model."))
+                return
+            }
+        }
         validationError = nil
         saveResetTask?.cancel()
         withAnimation(.easeInOut(duration: 0.15)) { saveState = .saving }
         do {
             try VoiceConfigurationStore.save(configuration)
+            if configuration.isHosted { Task { await refreshHostedStatus() } }
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             withAnimation(.spring()) { saveState = .saved }
             presentToast(.init("配置已保存。", "Configuration saved."), succeeded: true)
@@ -1160,6 +1261,8 @@ private struct VoiceSetupView: View {
     private func clearConfiguration() {
         do {
             try VoiceConfigurationStore.remove()
+            HostedConsent.setGranted(false)
+            hostedQuota = nil
             configuration = .defaults
             validationError = nil
             UINotificationFeedbackGenerator().notificationOccurred(.warning)

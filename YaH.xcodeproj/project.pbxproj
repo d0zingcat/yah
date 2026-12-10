@@ -266,6 +266,7 @@
 				<string>F50000000000000000000003</string>
 				<string>F80000000000000000000003</string>
 				<string>A1B2C3D4E5F60718293A4B5D</string>
+				<string>F900000000000000000000A3</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -438,6 +439,7 @@
 				<string>F60000000000000000000002</string>
 				<string>F50000000000000000000004</string>
 				<string>F80000000000000000000004</string>
+				<string>F900000000000000000000A2</string>
 			</array>
 			<key>isa</key>
 			<string>PBXSourcesBuildPhase</string>
@@ -652,6 +654,7 @@
 				<string>F50000000000000000000030</string>
 				<string>F80000000000000000000001</string>
 				<string>A1B2C3D4E5F60718293A4B5C</string>
+				<string>F900000000000000000000A1</string>
 			</array>
 			<key>isa</key>
 			<string>PBXGroup</string>
@@ -2094,6 +2097,31 @@
 			<string>F80000000000000000000001</string>
 			<key>isa</key>
 			<string>PBXBuildFile</string>
+		</dict>
+		<key>F900000000000000000000A1</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>Shared/HostedDeviceAuth.swift</string>
+			<key>sourceTree</key>
+			<string>&lt;group&gt;</string>
+		</dict>
+		<key>F900000000000000000000A2</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>F900000000000000000000A1</string>
+		</dict>
+		<key>F900000000000000000000A3</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>F900000000000000000000A1</string>
 		</dict>
 	</dict>
 	<key>rootObject</key>
