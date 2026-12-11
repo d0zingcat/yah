@@ -40,12 +40,26 @@ enum VoiceTranscriptionValidation {
         let events = try await transcribe(["text": "你好[写字声]，(咳嗽)世界（笑声）【掌声】！"])
         try expect(events == "你好，世界！", "Audio events were not removed: \(events)")
 
+        let taggedQuestion = "我已经订好会议室了[说话者2咳嗽声]，你几点到？"
+        let expectedQuestion = "我已经订好会议室了，你几点到？"
+        let question = try await transcribe(["text": taggedQuestion])
+        try expect(question == expectedQuestion, "Speaker audio event was not removed: \(question)")
+
+        let speakerNote = "请保留[说话者2在咳嗽]。"
+        let note = try await transcribe(["text": speakerNote + "（说话者 １２ 笑声）"])
+        try expect(note == speakerNote, "Speaker audio event cleanup changed dictated text: \(note)")
+
         configuration.polishTranscript = true
         let edited = try await transcribe([
             "text": "原始文本",
             "edited_transcript": ["kind": "transcript", "text": original]
         ])
         try expect(edited == original, "Edited dictation was lost: \(edited)")
+        let editedQuestion = try await transcribe([
+            "text": original,
+            "edited_transcript": ["kind": "transcript", "text": taggedQuestion]
+        ])
+        try expect(editedQuestion == expectedQuestion, "Edited speaker audio event was not removed: \(editedQuestion)")
         let fallback = try await transcribe([
             "text": original,
             "edited_transcript": ["kind": "transcript", "text": "（笑声）"]

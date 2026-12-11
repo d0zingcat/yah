@@ -219,7 +219,8 @@ struct ElevenLabsTranscriptionProvider: VoiceTranscriptionProvider {
 
     private static let audioEventRegex: NSRegularExpression = {
         let event = #"写字声|笑声|哭声|咳嗽声|咳嗽|叹气|呼吸声|呼吸|鼓掌|掌声|音乐|噪声|噪音|杂音|静默|沉默|静音"#
-        let pattern = #"\[(?:"# + event + #")\]|\((?:"# + event + #")\)|（(?:"# + event + #")）|【(?:"# + event + #")】"#
+        let label = #"(?:说话者\h*\d+\h*)?(?:"# + event + ")"
+        let pattern = #"\["# + label + #"\]|\("# + label + #"\)|（"# + label + #"）|【"# + label + #"】"#
         return try! NSRegularExpression(pattern: pattern)
     }()
 
