@@ -10,6 +10,12 @@
 
 ## Unreleased
 
+## 2026-12-12
+
+### 0.2.0 (19)
+
+- 在 Debug 日志中新增画中画（PiP）隐藏 Hook 命中状态记录（`adapter` / `proxy` / `state` / `setContentType`），方便排查画中画待机小点问题。
+
 ## 2026-12-10
 
 ### 0.2.0 (18)

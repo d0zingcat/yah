@@ -844,6 +844,7 @@ private final class PictureInPictureKeepAlive: NSObject,
 
     private static func configureHiddenPresentation(for controller: AVPictureInPictureController) {
         guard let adapter = ObjCRuntime.objectIvar(named: ["_platform", "Adapter"].joined(), on: controller) else {
+            VoiceDebugLog.warning("Recorder", "PiP hidden hooks: _platformAdapter=nil (fallback controlsStyle=1)")
             let controlsSel = NSSelectorFromString(["setControls", "Style:"].joined())
             if controller.responds(to: controlsSel), let method = class_getInstanceMethod(type(of: controller), controlsSel) {
                 typealias SetControlsIMP = @convention(c) (AnyObject, Selector, Int) -> Void
@@ -878,11 +879,16 @@ private final class PictureInPictureKeepAlive: NSObject,
         }
 
         // Resolve _pegasusProxy -> playbackState and force contentType = 6
+        var proxyFound = false
+        var stateFound = false
+        var setContentTypeHit = false
         if let proxy = ObjCRuntime.objectIvar(named: proxyKey, on: adapter) as? NSObject {
+            proxyFound = true
             let stateObj: AnyObject? = ObjCRuntime.objectIvar(named: ["_playback", "State"].joined(), on: proxy)
                 ?? (proxy.responds(to: NSSelectorFromString("playbackState"))
                     ? proxy.perform(NSSelectorFromString("playbackState"))?.takeUnretainedValue() : nil)
             if let state = stateObj {
+                stateFound = true
                 markedPlaybackStates.add(state)
                 let stateClassName = NSStringFromClass(type(of: state))
                 let setContentTypeSel = NSSelectorFromString(["setContent", "Type:"].joined())
@@ -897,11 +903,13 @@ private final class PictureInPictureKeepAlive: NSObject,
                     method_setImplementation(method, imp_implementationWithBlock(block))
                 }
                 if let method = class_getInstanceMethod(type(of: state), setContentTypeSel) {
+                    setContentTypeHit = true
                     typealias SetIMP = @convention(c) (AnyObject, Selector, Int64) -> Void
                     unsafeBitCast(method_getImplementation(method), to: SetIMP.self)(state, setContentTypeSel, 6)
                 }
             }
         }
+        VoiceDebugLog.info("Recorder", "PiP hidden hooks: adapter=\(adapterClassName) proxy=\(proxyFound) state=\(stateFound) setContentType=\(setContentTypeHit)")
     }
 
     func stop() {
