@@ -85,3 +85,49 @@ key(" ")
 require(client.inserted == committed + "hello" + firstChoice, "Space must confirm the first candidate, got \(client.inserted)")
 require(client.marked.isEmpty, "Space must end the composition")
 print("PASS: segmented marked text, undo, commit, cancellation, Return raw commit, and Space confirm")
+
+func checkCandidateMapping(_ input: String, promote: Bool) {
+    func composition() -> Composition {
+        let value = Composition()
+        for letter in input { value.append(letter) }
+        if promote { value.updateContextualOrder { _, _ in 1 } }
+        return value
+    }
+    let value = composition()
+    let displayed = value.candidates
+    require(displayed.count > 1, "Missing mapping fixture for \(input)")
+    if promote {
+        let plain = Composition(offersEnglishMix: false)
+        for letter in input { plain.append(letter) }
+        require(displayed.first == plain.candidates[1], "Context promotion was not applied")
+    } else {
+        require(displayed.contains { text in
+            text.unicodeScalars.contains { $0.properties.isIdeographic } &&
+            text.utf8.contains { (65...90).contains($0) || (97...122).contains($0) }
+        }, "Mixed fixture did not produce an English insertion: \(displayed)")
+    }
+    for start in displayed.indices {
+        for limit in 1...(displayed.count - start) {
+            require(value.expandedChoices(startingAt: start, limit: limit) == Array(displayed[start..<(start + limit)]),
+                    "Expanded slice differs at \(start), \(limit): \(input)")
+        }
+        let regular = composition()
+        let expanded = composition()
+        require(regular.select(start) == expanded.selectExpanded(at: start), "Selection mapping differs: \(input), \(start)")
+        require(regular.spelling == expanded.spelling, "Selection leaves different composition state")
+    }
+    require(!value.selectCandidate(-1).handled && !value.selectCandidate(displayed.count).handled,
+            "Invalid candidate indices must remain unhandled")
+    require(value.candidates == displayed, "Invalid selection changed the candidates")
+}
+
+// Dictionary loading is asynchronous; wait for the mixed fixture before checking it.
+let mixedWarmup = Composition()
+for letter in "nihaoswift" { mixedWarmup.append(letter) }
+for _ in 0..<200 {
+    if mixedWarmup.candidates.contains(where: { $0.contains("Swift") || $0.contains("swift") }) { break }
+    Thread.sleep(forTimeInterval: 0.01)
+}
+checkCandidateMapping("nihao", promote: true)
+checkCandidateMapping("nihaoswift", promote: false)
+print("PASS: promoted and mixed candidate presentation, expanded slices, selections, and invalid indices")

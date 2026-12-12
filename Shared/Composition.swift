@@ -42,12 +42,46 @@ final class Composition {
         let page: YahRimeSession.CandidatePage?
         let raw: String
         let mixed: (word: String, index: Int)?
+        let promotedIndex: Int?
 
         var choices: [String] { page?.choices ?? [] }
         var spelling: String { page?.selectedPreedit ?? raw }
         var mixedIndex: Int? { mixed.map { min($0.index, max(choices.count, 1)) } }
         var displayedCount: Int {
             (choices.isEmpty && !raw.isEmpty ? 1 : choices.count) + (mixed == nil ? 0 : 1)
+        }
+
+        enum Selection {
+            case native(Int)
+            case text(String)
+        }
+
+        // Strip the synthetic insertion before translating the promoted native row.
+        func nativePosition(for displayed: Int) -> Int {
+            displayed - (mixedIndex.map { displayed > $0 } == true ? 1 : 0)
+        }
+
+        func engineIndex(for native: Int) -> Int {
+            guard let promotedIndex, native >= 0, native <= promotedIndex else { return native }
+            return native == 0 ? promotedIndex : native - 1
+        }
+
+        func selection(at displayed: Int) -> Selection {
+            if let mixed, displayed == mixedIndex { return .text(mixed.word) }
+            if choices.isEmpty { return .text(spelling) }
+            return .native(engineIndex(for: nativePosition(for: displayed)))
+        }
+
+        var displayedChoices: [String] {
+            if promotedIndex == nil, mixed == nil {
+                return choices.isEmpty && !raw.isEmpty ? [spelling] : choices
+            }
+            return (0..<displayedCount).map { index in
+                switch selection(at: index) {
+                case .native(let native): return choices[native]
+                case .text(let text): return text
+                }
+            }
         }
     }
 
@@ -67,7 +101,10 @@ final class Composition {
         let canMix = offersEnglishMix && !isCommunityInput && (isFullPinyin || doublePinyin) &&
             (5...48).contains(input.utf8.count)
         let page = currentPage(checkingCompletion: canMix && mixedSearch?.input != input)
-        return CandidateState(page: page, raw: input, mixed: canMix ? mixedCandidate(for: input, page: page) : nil)
+        let promotedIndex = promotion.flatMap { $0.choices == (page?.choices ?? []) ? $0.index : nil }
+        return CandidateState(page: page, raw: input,
+                              mixed: canMix ? mixedCandidate(for: input, page: page) : nil,
+                              promotedIndex: promotedIndex)
     }
 
     var candidates: [String] { presentation().candidates }
@@ -77,18 +114,13 @@ final class Composition {
             return Presentation(spelling: verbatim, candidates: [verbatim], following: [])
         }
         let state = candidateState()
-        var output = state.choices.isEmpty && !state.raw.isEmpty ? [state.spelling] : state.choices
-        if let promotion, promotion.choices == state.choices {
-            output.insert(output.remove(at: promotion.index), at: 0)
-        }
-        if let mixed = state.mixed, let index = state.mixedIndex { output.insert(mixed.word, at: index) }
         var following: [(index: Int, word: String)] = []
         if followingLimit > 0, let start = state.page?.followingStart {
             following = nativeChoices(startingAt: start, limit: followingLimit).enumerated().map {
                 (start + $0.offset, $0.element)
             }
         }
-        return Presentation(spelling: state.spelling, candidates: output, following: following)
+        return Presentation(spelling: state.spelling, candidates: state.displayedChoices, following: following)
     }
 
     func prepareSession() {
@@ -263,18 +295,13 @@ final class Composition {
         return session?.candidateTexts(startingAt: start, limit: limit) ?? []
     }
 
-    private func engineIndex(for displayed: Int) -> Int {
-        guard let promotion, displayed >= 0, displayed <= promotion.index else { return displayed }
-        return displayed == 0 ? promotion.index : displayed - 1
-    }
-
     func expandedChoices(startingAt start: Int, limit: Int) -> [String] {
         guard start >= 0, limit > 0 else { return [] }
         if isVerbatim { return start == 0 ? [verbatim] : [] }
         let state = candidateState()
         let insertion = state.mixedIndex
         let includesMixed = insertion.map { $0 >= start && $0 - start < limit } ?? false
-        let nativeStart = start - ((insertion.map { start > $0 } ?? false) ? 1 : 0)
+        let nativeStart = state.nativePosition(for: start)
         let nativeLimit = limit - (includesMixed ? 1 : 0)
         let native: [String]
         if state.choices.isEmpty, state.mixed != nil {
@@ -284,8 +311,8 @@ final class Composition {
         }
         var result = native.enumerated().map { offset, text in
             let displayed = nativeStart + offset
-            guard let promotion, displayed <= promotion.index else { return text }
-            return promotion.choices[engineIndex(for: displayed)]
+            guard let promoted = state.promotedIndex, displayed <= promoted else { return text }
+            return state.choices[state.engineIndex(for: displayed)]
         }
         if includesMixed, let mixed = state.mixed, let insertion, insertion - start <= result.count {
             result.insert(mixed.word, at: insertion - start)
@@ -296,13 +323,12 @@ final class Composition {
     func selectExpanded(at index: Int) -> String? {
         if isVerbatim { return select(index) }
         let state = candidateState()
-        var native = index
-        if let mixed = state.mixed, let insertion = state.mixedIndex {
-            if state.choices.isEmpty { return selectCandidate(index, state: state).commit }
-            if index == insertion { clear(); return mixed.word }
-            if index > insertion { native -= 1 }
+        if state.choices.isEmpty, state.mixed != nil {
+            return selectCandidate(index, state: state).commit
         }
-        return selectNative(at: engineIndex(for: native))
+        // Expanded native indices are absolute and may extend beyond this page.
+        if let mixed = state.mixed, index == state.mixedIndex { clear(); return mixed.word }
+        return selectNative(at: state.engineIndex(for: state.nativePosition(for: index)))
     }
 
     func selectNative(at index: Int) -> String? {
@@ -323,16 +349,19 @@ final class Composition {
 
     private func selectCandidate(_ index: Int, state: CandidateState) -> (handled: Bool, commit: String?) {
         guard (0..<state.displayedCount).contains(index) else { return (false, nil) }
-        var native = index
-        if let mixed = state.mixed, let inserted = state.mixedIndex {
-            if index == inserted { clear(); return (true, mixed.word) }
-            if index > inserted { native -= 1 }
+        let selection = state.selection(at: index)
+        switch selection {
+        case .native(let native):
+            if let session {
+                invalidateMixed()
+                return (true, session.choose(native))
+            }
+            clear()
+            return (true, state.spelling)
+        case .text(let text):
+            clear()
+            return (true, text)
         }
-        native = engineIndex(for: native)
-        invalidateMixed()
-        if let session, !state.choices.isEmpty { return (true, session.choose(native)) }
-        clear()
-        return (true, state.spelling)
     }
 }
 
