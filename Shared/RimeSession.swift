@@ -158,10 +158,18 @@ final class YahRimeSession {
     }
     #endif
 
-    init?() {
+    init?(schema: String = "rime_ice") {
         guard Self.directory != nil || Self.configure() else { return nil }
         id = Self.api.create_session()
-        guard id != 0, Self.api.select_schema(id, "rime_ice") else { return nil }
+        guard id != 0 else { return nil }
+        // A new session already loads Rime's last schema. Only skip the
+        // redundant load here; explicit switches must still reset composition.
+        let capacity = schema.utf8.count + 2
+        var current = [CChar](repeating: 0, count: capacity)
+        let matches = Self.api.get_current_schema(id, &current, capacity) &&
+            current.starts(with: schema.utf8CString)
+        guard matches || Self.api.select_schema(id, schema) else { return nil }
+        selectedSchema = schema
         Self.sessions.add(self)
     }
 
