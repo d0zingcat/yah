@@ -3,7 +3,8 @@ import UIKit
 
 @objc(KeyboardController)
 final class KeyboardController: UIInputViewController {
-    private var composition = Composition()
+    // Wait until the saved scheme is known, then load it directly before typing.
+    private let composition = Composition(deferSession: true)
     private static let contextPreference = "contextualCandidateRanking"
     private var contextualRanking: ContextualRanking?
     private lazy var correctionSession = YahRimeSession()
@@ -433,9 +434,16 @@ final class KeyboardController: UIInputViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        // A host can suspend and restore its keyboard without dismissing it.
+        // Clear touch feedback before the snapshot, leaving composition intact.
+        for name in [NSNotification.Name.NSExtensionHostWillResignActive,
+                     .NSExtensionHostDidEnterBackground, .NSExtensionHostWillEnterForeground] {
+            NotificationCenter.default.addObserver(self, selector: #selector(hostActivityChanged(_:)),
+                                                   name: name, object: nil)
+        }
         CrashDiagnostics.install(process: .keyboard)
         isDiagnosticsActive = true
-        VoiceDelivery.prune()
+        DispatchQueue.global(qos: .utility).async { VoiceDelivery.prune() }
         if UserDefaults.standard.bool(forKey: Self.contextPreference) { enableContextualRanking() }
         let sharedScheme = Self.sharedDefaults?.string(forKey: "scheme")
         let initialScheme = (sharedScheme ?? UserDefaults.standard.string(forKey: "scheme")).flatMap(Scheme.init(rawValue:)) ?? .full
@@ -815,16 +823,19 @@ final class KeyboardController: UIInputViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        resetTransientInteractionState()
         Self.callArbiter("activateArbiterCheck")
         InputStatisticsStore.setSharedSyncEnabled(true)
         InputStatisticsStore.syncPendingToShared()
-        CrashDiagnostics.markActive()
-        isDiagnosticsActive = true
-        resetTransientInteractionState()
+        // install(process:) already writes the active marker on first load.
+        if !isDiagnosticsActive {
+            CrashDiagnostics.markActive()
+            isDiagnosticsActive = true
+        }
         L10n.invalidateCache()
-        if refreshDisplayLanguage() { rebuild() }
+        let languageChanged = refreshDisplayLanguage()
         let sharedFlickSymbols = KeyboardAppearance.savedFlickSymbols
-        if sharedFlickSymbols != appearance.flickSymbols {
+        if languageChanged || sharedFlickSymbols != appearance.flickSymbols {
             appearance.flickSymbols = sharedFlickSymbols
             rebuild()
         }
@@ -856,8 +867,7 @@ final class KeyboardController: UIInputViewController {
                 }
             }
         }
-        updateVoiceHandoff()
-        updateField()
+        updateField(refreshVoice: true)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -895,27 +905,32 @@ final class KeyboardController: UIInputViewController {
         }
     }
 
+    @objc private func hostActivityChanged(_ notification: Notification) {
+        guard isViewLoaded else { return }
+        resetTransientInteractionState()
+    }
+
     private func resetTransientInteractionState() {
         keyPreview.dismiss()
         stopBackspaceRepeat()
         UIView.performWithoutAnimation {
-            view.layer.removeAllAnimations()
             clearButtonHighlights(in: view)
-            view.layoutIfNeeded()
         }
         CATransaction.flush()
     }
 
     private func clearButtonHighlights(in root: UIView) {
         for subview in root.subviews {
-            subview.layer.removeAllAnimations()
             if let button = subview as? UIButton {
+                let needsReset = button.isTracking || button.isHighlighted ||
+                    button.configuration?.background.backgroundColor == .systemGray2
+                guard needsReset else { continue }
                 if button.isTracking {
                     button.cancelTracking(with: nil)
                 }
                 button.isHighlighted = false
-                button.setNeedsUpdateConfiguration()
                 button.updateConfiguration()
+                button.layer.removeAllAnimations()
                 button.layer.sublayers?.forEach { $0.removeAllAnimations() }
             }
             if !subview.subviews.isEmpty {
@@ -963,25 +978,33 @@ final class KeyboardController: UIInputViewController {
         return (textDocumentProxy as AnyObject).perform(getter)?.takeUnretainedValue() as? UUID
     }
 
-    private func updateField() {
+    private func updateField(refreshVoice: Bool = false) {
         let kind = textDocumentProxy.keyboardType ?? .default
         let id = currentDocumentID
         let secure = secureEntry
+        let changed = field != kind || document != id || fieldIsSecure != secure
+        if refreshVoice || (changed && field != nil) { updateVoiceHandoff() }
         // Secure can toggle on the same document (e.g. show/hide password), so it
         // must be part of the field identity: pending pinyin is dropped, never
         // carried into (or committed into) a password field, and the layout is
         // rebuilt because nine-key and flick-letter keys depend on it.
-        if field != kind || document != id || fieldIsSecure != secure {
-            updateVoiceHandoff()
+        if changed {
+            // The proxy can acquire its document ID after the initial layout.
+            // Clear document state, but keep identical, already-built key rows.
+            let nextEnglish = [.emailAddress, .URL, .asciiCapable].contains(kind)
+            let nextPage: KeyPage = Self.isNumericKeyboard(kind) ? .numbers : .letters
+            let needsLayout = field != kind || fieldIsSecure != secure || english != nextEnglish ||
+                page != nextPage || shifted
+            if field != nil { resetTransientInteractionState() }
             composition.clear()
             edgeTouches.removeAll()
             field = kind
             fieldIsSecure = secure
             document = id
-            english = [.emailAddress, .URL, .asciiCapable].contains(kind)
-            page = isNumericField ? .numbers : .letters
+            english = nextEnglish
+            page = nextPage
             shifted = false
-            rebuild()
+            if needsLayout { rebuild() }
         }
         refresh()
     }
@@ -1154,7 +1177,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func rebuild() {
-        keyPreview.cancelTracking(); stopBackspaceRepeat()
+        keyPreview.dismiss(); stopBackspaceRepeat()
         let layout = keyLayout
         renderedKeyLayout = layout
         let wideNine = nineKeys && layout == .wide, hasLetters = page == .letters
@@ -1691,21 +1714,20 @@ final class KeyboardController: UIInputViewController {
         key.titleLabel?.adjustsFontSizeToFitWidth = true
         key.titleLabel?.minimumScaleFactor = 0.75
         key.addTarget(self, action: #selector(playKeyFeedback), for: .touchUpInside)
-        if let candidateKey = key as? CandidateStripButton {
-            candidateKey.normalBackgroundColor = color
-            candidateKey.configurationUpdateHandler = { button in
-                let normal = (button as? CandidateStripButton)?.normalBackgroundColor ?? .clear
-                button.configuration?.background.backgroundColor = button.isHighlighted ? .systemGray2 : normal
-            }
-        } else {
-            key.configurationUpdateHandler = { button in
-                button.configuration?.background.backgroundColor = button.isHighlighted ? .systemGray2 : color
+        (key as? CandidateStripButton)?.normalBackgroundColor = color
+        key.configurationUpdateHandler = { button in
+            let normal = (button as? CandidateStripButton)?.normalBackgroundColor ?? color
+            let fill: UIColor = button.isHighlighted ? .systemGray2 : normal
+            guard button.configuration?.background.backgroundColor != fill else { return }
+            // Avoid capturing a fading highlight when switching hosts immediately after a tap.
+            Self.performImmediateUpdate {
+                button.configuration?.background.backgroundColor = fill
             }
         }
         return key
     }
 
-    private func performImmediateCandidateUpdate(_ updates: () -> Void) {
+    private static func performImmediateUpdate(_ updates: () -> Void) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -1800,8 +1822,7 @@ final class KeyboardController: UIInputViewController {
             guard let self else { return }
             switch state {
             case .pressed: keyPreview.show(key.configuration?.title ?? title, for: key, in: view, font: keyFont(.letter))
-            case .released: keyPreview.release(key)
-            case .cancelled: keyPreview.cancel(key)
+            case .released, .cancelled: keyPreview.cancel(key)
             }
         }
     }
@@ -1880,11 +1901,11 @@ final class KeyboardController: UIInputViewController {
         let word: String
     }
 
-    private func correctionCandidates(excluding native: [String]) -> [CorrectionCandidate] {
+    private func correctionCandidates(excluding native: [String], displayed: String) -> [CorrectionCandidate] {
         let raw = composition.spelling
         edgeTouches.removeAll { !raw.hasPrefix($0.prefix) }
         guard !composition.isVerbatim, !edgeTouches.isEmpty, (3...48).contains(raw.count),
-              activeRimeSchemaID != nil, communityID == nil, !english, page == .letters, composition.displaySpelling == raw,
+              activeRimeSchemaID != nil, communityID == nil, !english, page == .letters, displayed == raw,
               let engine = correctionSession else { return [] }
 
         let targetSchema = effectiveRimeSchemaID(for: scheme)
@@ -1912,7 +1933,7 @@ final class KeyboardController: UIInputViewController {
             if let cached = correctionCache[code] { word = cached }
             else {
                 guard engine.replaceInput(code) else { continue }
-                word = engine.choices.first ?? ""
+                word = engine.firstCandidate ?? ""
                 correctionCache[code] = word
             }
             if word.unicodeScalars.contains(where: { $0.properties.isIdeographic }), seen.insert(word).inserted {
@@ -2056,7 +2077,7 @@ final class KeyboardController: UIInputViewController {
         candidateScroll.setContentOffset(.zero, animated: false)
         if !settingsPanel.isHidden { refreshSettingsPanel() }
         if english {
-            performImmediateCandidateUpdate {
+            Self.performImmediateUpdate {
                 spelling.isHidden = true
                 refreshEnglishCompletions()
             }
@@ -2069,8 +2090,8 @@ final class KeyboardController: UIInputViewController {
             return String(ascii - 63)
         }.joined() : displayed
         let firstPage = presentation.candidates
-        let corrections = correctionCandidates(excluding: firstPage)
-        performImmediateCandidateUpdate {
+        let corrections = correctionCandidates(excluding: firstPage, displayed: displayed)
+        Self.performImmediateUpdate {
             let hint = activeRimeSchemaID == nil && spellingText.isEmpty
                 ? L10n.text("打开 YaH 下载拼音词库", "Open YaH to download the dictionary")
                 : spellingText
@@ -2133,14 +2154,14 @@ final class KeyboardController: UIInputViewController {
     private func refreshEnglishCompletions() {
         guard let document, let (prefix, _) = englishCompletionContext() else {
             englishTyping.clear()
-            performImmediateCandidateUpdate {
+            Self.performImmediateUpdate {
                 hideUnusedCandidateButtons(from: 0)
                 suggestions.layoutIfNeeded()
             }
             return
         }
         let completions = englishTyping.completions(for: prefix)
-        performImmediateCandidateUpdate {
+        Self.performImmediateUpdate {
             var poolIndex = 0
             for (index, word) in completions.enumerated() {
                 let choice = candidateButton(at: poolIndex, title: word, style: index == 0 ? .preferredCandidate : .candidate) { keyboard in
@@ -2714,8 +2735,6 @@ private final class KeyPressPreview: UIView {
     private let silhouette = CAShapeLayer()
     private let glyph = UILabel.make(font: .systemFont(ofSize: 22), color: .label, align: .center, scale: 0.75)
     private weak var source: UIButton?
-    private var shownAt: CFTimeInterval = 0
-    private var dismissal: Task<Void, Never>?
 
     init() {
         super.init(frame: .zero)
@@ -2738,7 +2757,7 @@ private final class KeyPressPreview: UIView {
         let frame = CGRect(x: min(left, cap.minX), y: top, width: max(left + width, cap.maxX) - min(left, cap.minX), height: cap.maxY - top)
 
         dismiss()
-        source = key; shownAt = CACurrentMediaTime(); self.frame = frame
+        source = key; self.frame = frame
         let bubble = CGRect(x: left - frame.minX, y: 0, width: width, height: max(1, height - 5))
         let path = Self.outline(bubble: bubble, stem: cap.offsetBy(dx: -frame.minX, dy: -frame.minY))
         silhouette.path = path.cgPath; silhouette.shadowPath = path.cgPath
@@ -2748,20 +2767,8 @@ private final class KeyPressPreview: UIView {
         container.addSubview(self)
     }
 
-    func release(_ key: UIButton) {
-        guard source === key else { return }
-        // Keep a very quick tap visible for at least a few frames.
-        let remaining = 0.10 - (CACurrentMediaTime() - shownAt)
-        guard remaining > 0 else { dismiss(); return }
-        dismissal = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
-            if !Task.isCancelled { self?.dismiss() }
-        }
-    }
-
     func cancel(_ key: UIButton) { if source === key { dismiss() } }
-    func cancelTracking() { if dismissal == nil { dismiss() } }
-    func dismiss() { dismissal?.cancel(); dismissal = nil; source = nil; removeFromSuperview() }
+    func dismiss() { source = nil; glyph.text = nil; removeFromSuperview() }
 
     private static func outline(bubble: CGRect, stem: CGRect) -> UIBezierPath {
         let radius = min(9, bubble.height / 2, stem.width / 2, stem.height / 2)

@@ -1,6 +1,20 @@
 import XCTest
 
 final class KeyboardGeometry: KeyboardUITest {
+    func testKeyFeedbackClearsWhenHostReturns() {
+        // The key itself shows the pressed fill and the row above shows the bubble.
+        let key = host.buttons["a"]
+        let above = host.buttons["q"]
+        let idleKey = key.screenshot().pngRepresentation
+        let idleAbove = above.screenshot().pngRepresentation
+        key.tap()
+        XCUIDevice.shared.press(.home)
+        host.activate()
+        XCTAssertTrue(key.waitForExistence(timeout: 4))
+        XCTAssertEqual(key.screenshot().pngRepresentation, idleKey)
+        XCTAssertEqual(above.screenshot().pngRepresentation, idleAbove)
+    }
+
     func testNumberAndSymbolPagesKeepRowPositions() {
         func key(_ name: String) -> XCUIElement { keyboardButton(name) }
         let letterRows = ["q", "a", "z", "空格"].map { key($0).frame }
