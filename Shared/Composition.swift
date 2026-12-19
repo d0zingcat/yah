@@ -1,13 +1,12 @@
 import Foundation
 
 final class Composition {
-    private var session: YahRimeSession?
+    private var session = YahRimeSession()
     private var literal = ""
 
     private let offersEnglishMix: Bool
 
-    init(offersEnglishMix: Bool = true, deferSession: Bool = false) {
-        if !deferSession { session = YahRimeSession() }
+    init(offersEnglishMix: Bool = true) {
         self.offersEnglishMix = offersEnglishMix
         if offersEnglishMix { EnglishMix.prewarm() }
     }
@@ -132,13 +131,8 @@ final class Composition {
     }
 
     func useSchema(_ name: String) -> Bool {
-        if let session {
-            guard session.useSchema(name) else { return false }
-        } else {
-            guard spelling.isEmpty, let engine = YahRimeSession(schema: name) else { return false }
-            engine.setOutputForm(outputForm)
-            session = engine
-        }
+        prepareSession()
+        guard session?.useSchema(name) == true else { return false }
         verbatim = ""
         isCommunityInput = false
         schema = name
@@ -190,7 +184,7 @@ final class Composition {
 
     private func probeSession() -> YahRimeSession? {
         if let segmentSession { return segmentSession }
-        guard let probe = YahRimeSession(schema: schema) else { return nil }
+        guard let probe = YahRimeSession(), probe.useSchema(schema) else { return nil }
         probe.setOutputForm(outputForm)
         segmentSession = probe
         return probe
