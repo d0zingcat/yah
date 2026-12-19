@@ -10,6 +10,12 @@
 
 ## Unreleased
 
+## 2026-12-19
+
+### 0.2.0 (22)
+
+- 修复画中画（PiP）后台保活初始化时序：在 `AVPictureInPictureController` 初始化前提前开启 adapter 自动捕获，确保首次 `contentType`/`controlsStyle` 查询即命中隐藏样式，并对齐宿主视图负高度 frame，排查键盘上方残留小气泡问题。
+
 ## 2026-12-12
 
 ### 0.2.0 (19)

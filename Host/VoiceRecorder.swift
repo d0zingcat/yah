@@ -744,6 +744,9 @@ private final class PictureInPictureKeepAlive: NSObject,
     private static var markedAdapters = NSHashTable<AnyObject>.weakObjects()
     private static var markedPlaybackStates = NSHashTable<AnyObject>.weakObjects()
     private static var adapterHooksInstalled = false
+    private static var isCapturingNewAdapter = false
+    private static var initContentTypeHits = 0
+    private static var initControlsStyleHits = 0
     private static var updateStateHookedClasses = Set<String>()
     private static var contentTypeHookedClasses = Set<String>()
 
@@ -767,14 +770,12 @@ private final class PictureInPictureKeepAlive: NSObject,
 
         Self.installAdapterClassHooksIfNeeded()
 
-        let container = UIView(frame: CGRect(x: window.bounds.width - 369, y: -207, width: 369, height: 207))
-        container.alpha = 1
-        container.isOpaque = false
-        container.backgroundColor = .clear
+        let container = UIView(frame: .zero)
         container.isUserInteractionEnabled = false
+        container.backgroundColor = .clear
+        container.isOpaque = false
 
         let layer = AVSampleBufferDisplayLayer()
-        layer.frame = container.bounds
         layer.isOpaque = false
         layer.backgroundColor = UIColor.clear.cgColor
         layer.videoGravity = .resizeAspect
@@ -788,9 +789,16 @@ private final class PictureInPictureKeepAlive: NSObject,
             layer.controlTimebase = timebase
         }
         container.layer.addSublayer(layer)
+        container.frame = CGRect(x: window.bounds.width - 369, y: 0, width: 369, height: -207)
+        container.alpha = 1
+        layer.frame = container.bounds
         window.insertSubview(container, at: 0)
 
+        Self.initContentTypeHits = 0
+        Self.initControlsStyleHits = 0
+        Self.isCapturingNewAdapter = true
         let controller = AVPictureInPictureController(contentSource: .init(sampleBufferDisplayLayer: layer, playbackDelegate: self))
+        Self.isCapturingNewAdapter = false
         controller.delegate = self
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         controller.requiresLinearPlayback = true
@@ -824,11 +832,21 @@ private final class PictureInPictureKeepAlive: NSObject,
             typealias OrigIMP = @convention(c) (AnyObject, Selector, AnyObject?) -> Int64
             let orig = unsafeBitCast(method_getImplementation(method), to: OrigIMP.self)
             let block: @convention(block) (AnyObject, AnyObject?) -> Int64 = { obj, proxy in
-                Self.markedAdapters.contains(obj) ? 6 : orig(obj, contentTypeSel, proxy)
+                if Self.isCapturingNewAdapter {
+                    Self.markedAdapters.add(obj)
+                    Self.initContentTypeHits += 1
+                }
+                return Self.markedAdapters.contains(obj) ? 6 : orig(obj, contentTypeSel, proxy)
             }
             method_setImplementation(method, imp_implementationWithBlock(block))
         } else {
-            let block: @convention(block) (AnyObject, AnyObject?) -> Int64 = { obj, _ in Self.markedAdapters.contains(obj) ? 6 : 4 }
+            let block: @convention(block) (AnyObject, AnyObject?) -> Int64 = { obj, _ in
+                if Self.isCapturingNewAdapter {
+                    Self.markedAdapters.add(obj)
+                    Self.initContentTypeHits += 1
+                }
+                return Self.markedAdapters.contains(obj) ? 6 : 4
+            }
             class_addMethod(adapterCls, contentTypeSel, imp_implementationWithBlock(block), "q@:@")
         }
 
@@ -837,7 +855,13 @@ private final class PictureInPictureKeepAlive: NSObject,
         if let method = class_getInstanceMethod(adapterCls, controlsSel) {
             typealias OrigIMP = @convention(c) (AnyObject, Selector) -> Int64
             let orig = unsafeBitCast(method_getImplementation(method), to: OrigIMP.self)
-            let block: @convention(block) (AnyObject) -> Int64 = { obj in Self.markedAdapters.contains(obj) ? 5 : orig(obj, controlsSel) }
+            let block: @convention(block) (AnyObject) -> Int64 = { obj in
+                if Self.isCapturingNewAdapter {
+                    Self.markedAdapters.add(obj)
+                    Self.initControlsStyleHits += 1
+                }
+                return Self.markedAdapters.contains(obj) ? 5 : orig(obj, controlsSel)
+            }
             method_setImplementation(method, imp_implementationWithBlock(block))
         }
     }
@@ -909,7 +933,7 @@ private final class PictureInPictureKeepAlive: NSObject,
                 }
             }
         }
-        VoiceDebugLog.info("Recorder", "PiP hidden hooks: adapter=\(adapterClassName) proxy=\(proxyFound) state=\(stateFound) setContentType=\(setContentTypeHit)")
+        VoiceDebugLog.info("Recorder", "PiP hidden hooks: adapter=\(adapterClassName) initHits=(ct:\(Self.initContentTypeHits),cs:\(Self.initControlsStyleHits)) proxy=\(proxyFound) state=\(stateFound) setContentType=\(setContentTypeHit)")
     }
 
     func stop() {
