@@ -23,7 +23,7 @@ final class KeyboardController: UIInputViewController {
     private var keyboardHeight: NSLayoutConstraint?
     private var feedback: UIImpactFeedbackGenerator?
     private let candidateScroll = CandidateScrollView()
-    private let suggestions = UIStackView()
+    private let suggestions = CandidateStrip()
     private var cursorAnchor: CGFloat = 0
     private let spelling = UILabel()
 
@@ -480,7 +480,6 @@ final class KeyboardController: UIInputViewController {
         scroll.alwaysBounceHorizontal = false
         header.addArrangedSubview(UIStackView(spacing: 4, arranged: [scroll, expandCandidates]))
 
-        suggestions.spacing = 4
         // The strip must size to its buttons and scroll, never stretch or compress to the frame.
         suggestions.hug(.required)
         scroll.embedScrollContent(suggestions, axis: .horizontal)
@@ -1730,7 +1729,7 @@ final class KeyboardController: UIInputViewController {
                 self.refresh()
             }, for: .touchUpInside)
             candidateButtonPool.append(created)
-            suggestions.addArrangedSubview(created)
+            suggestions.addSubview(created)
             button = created
         }
         let fill = style == .preferredCandidate ? Self.preferredCandidateFill : .clear
@@ -1756,18 +1755,20 @@ final class KeyboardController: UIInputViewController {
         button.titleLabel?.layer.removeAllAnimations()
         button.accessibilityAttributedValue = nil
         button.accessibilityAttributedLabel = nil
+        button.accessibilityLabel = title
         button.accessibilityLanguage = nil
         button.accessibilityIdentifier = nil
         button.onTap = action
-        button.isHidden = false
+        if button.isHidden { button.isHidden = false }
         return button
     }
 
     private func hideUnusedCandidateButtons(from startIndex: Int) {
+        suggestions.arrange(candidateButtonPool.prefix(startIndex))
         guard startIndex < candidateButtonPool.count else { return }
         for index in startIndex..<candidateButtonPool.count {
             let button = candidateButtonPool[index]
-            button.isHidden = true
+            if !button.isHidden { button.isHidden = true }
             button.onTap = nil
         }
     }
@@ -1879,11 +1880,11 @@ final class KeyboardController: UIInputViewController {
         let word: String
     }
 
-    private func correctionCandidates(excluding native: [String]) -> [CorrectionCandidate] {
+    private func correctionCandidates(excluding native: [String], displayed: String) -> [CorrectionCandidate] {
         let raw = composition.spelling
         edgeTouches.removeAll { !raw.hasPrefix($0.prefix) }
         guard !composition.isVerbatim, !edgeTouches.isEmpty, (3...48).contains(raw.count),
-              activeRimeSchemaID != nil, communityID == nil, !english, page == .letters, composition.displaySpelling == raw,
+              activeRimeSchemaID != nil, communityID == nil, !english, page == .letters, displayed == raw,
               let engine = correctionSession else { return [] }
 
         let targetSchema = effectiveRimeSchemaID(for: scheme)
@@ -1911,7 +1912,7 @@ final class KeyboardController: UIInputViewController {
             if let cached = correctionCache[code] { word = cached }
             else {
                 guard engine.replaceInput(code) else { continue }
-                word = engine.choices.first ?? ""
+                word = engine.firstCandidate ?? ""
                 correctionCache[code] = word
             }
             if word.unicodeScalars.contains(where: { $0.properties.isIdeographic }), seen.insert(word).inserted {
@@ -2068,7 +2069,7 @@ final class KeyboardController: UIInputViewController {
             return String(ascii - 63)
         }.joined() : displayed
         let firstPage = presentation.candidates
-        let corrections = correctionCandidates(excluding: firstPage)
+        let corrections = correctionCandidates(excluding: firstPage, displayed: displayed)
         performImmediateCandidateUpdate {
             let hint = activeRimeSchemaID == nil && spellingText.isEmpty
                 ? L10n.text("打开 YaH 下载拼音词库", "Open YaH to download the dictionary")
@@ -2792,6 +2793,36 @@ private final class LetterButton: PreviewKeyButton {
         ]
         neighbourPoint = edges.min { $0.distance < $1.distance }.flatMap { $0.distance < 1 ? $0.beyond : nil }
         return super.beginTracking(touch, with: event)
+    }
+}
+
+private final class CandidateStrip: UIView {
+    private var width: CGFloat = 0
+
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: width, height: UIView.noIntrinsicMetric)
+    }
+
+    // The row height is fixed by the toolbar. Position the pooled buttons
+    // directly instead of solving a chain of constraints on every key press.
+    func arrange(_ buttons: ArraySlice<CandidateStripButton>) {
+        var x: CGFloat = 0
+        for button in buttons {
+            if x > 0 { x += 4 }
+            let size = button.intrinsicContentSize
+            button.autoresizingMask = .flexibleHeight
+            button.frame = CGRect(x: x, y: 0, width: size.width, height: bounds.height)
+            x += size.width
+        }
+        if width != x {
+            width = x
+            invalidateIntrinsicContentSize()
+        }
+        if effectiveUserInterfaceLayoutDirection == .rightToLeft {
+            for button in buttons {
+                button.frame.origin.x = width - button.frame.maxX
+            }
+        }
     }
 }
 
