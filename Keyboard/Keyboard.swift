@@ -410,11 +410,11 @@ final class KeyboardController: UIInputViewController {
     private var nineKeys: Bool { communityID == nil && scheme == .nine && !english && page == .letters && !secureEntry }
     private let groups = ["ABC", "DEF", "GHI", "JKL", "MNO", "PQRS", "TUV", "WXYZ"]
     private var english = false {
-        didSet { englishShiftOverride = nil; englishTyping.clear() }
+        didSet { englishShift = EnglishShift(); englishTyping.clear() }
     }
     private let englishTyping = EnglishTyping()
-    private var englishShiftOverride: Bool?
-    private var englishShifted = false
+    private var englishShift = EnglishShift()
+    private var displayedEnglishCase: EnglishShift.Case?
     private weak var englishShiftKey: UIButton?
     private var englishLetterKeys: [(letter: Character, key: UIButton)] = []
     private weak var chineseShiftKey: UIButton?
@@ -875,6 +875,7 @@ final class KeyboardController: UIInputViewController {
     }
 
     private func resetTransientDisappearState() {
+        englishShift = EnglishShift()
         composition.clear()
         edgeTouches.removeAll()
         correctionCache.removeAll()
@@ -951,7 +952,7 @@ final class KeyboardController: UIInputViewController {
     override func selectionDidChange(_ textInput: UITextInput?) {
         super.selectionDidChange(textInput)
         if english {
-            englishShiftOverride = nil
+            englishShift.consumeOverride()
             updateField()
         }
     }
@@ -1118,7 +1119,7 @@ final class KeyboardController: UIInputViewController {
 
     private func showPage(_ target: KeyPage) {
         if !isEnteringCode && !composition.isVerbatim && !allowsVerbatimComposition { finishComposition() }
-        page = target; shifted = false; englishShiftOverride = nil
+        page = target; shifted = false; englishShift.consumeOverride()
         rebuild()
     }
 
@@ -1159,6 +1160,7 @@ final class KeyboardController: UIInputViewController {
         let wideNine = nineKeys && layout == .wide, hasLetters = page == .letters
         letterKeys.removeAll(keepingCapacity: true)
         englishLetterKeys.removeAll(keepingCapacity: true); englishShiftKey = nil
+        displayedEnglishCase = nil
         chineseLetterKeys.removeAll(keepingCapacity: true); chineseShiftKey = nil
         rows.arrangedSubviews.forEach { $0.removeFromSuperview() }
         rebuildQuickPunctuation()
@@ -1181,7 +1183,9 @@ final class KeyboardController: UIInputViewController {
                 leading = pageKey(page == .numbers ? .symbols : .numbers)
             } else if last && !nineKeys {
                 let shift = button("⇧", style: .control) {
-                    if $0.english { $0.englishShiftOverride = !$0.englishShifted }
+                    if $0.english {
+                        $0.englishShift.tap(at: ProcessInfo.processInfo.systemUptime, current: $0.displayedEnglishCase ?? .lower)
+                    }
                     else { $0.shifted.toggle(); $0.refreshChineseShiftState() }
                 }
                 shift.configuration?.title = nil
@@ -1207,8 +1211,8 @@ final class KeyboardController: UIInputViewController {
                 let cap: UIButton
                 if english && hasLetters && key.isLetter {
                     cap = button(String(key), style: .letter, previewsLetter: true) { keyboard in
-                        let text = keyboard.englishShifted ? String(key).uppercased() : String(key)
-                        keyboard.englishShiftOverride = nil
+                        let text = keyboard.displayedEnglishCase == .lower ? String(key) : String(key).uppercased()
+                        keyboard.englishShift.consumeOverride()
                         keyboard.insertLiteral(text)
                     }
                     englishLetterKeys.append((key, cap))
@@ -1260,7 +1264,9 @@ final class KeyboardController: UIInputViewController {
         }
         if wideNine { rows.addArrangedSubview(wideNineRow(3, letters: navigationKeys())) }
         rebuildControls(layout: layout, wideNine: wideNine)
-        refreshEnglishKeyCase()
+        if englishShiftKey != nil {
+            refreshEnglishKeyCase(before: englishContextBeforeInput)
+        }
     }
 
     private func setShiftAppearance(_ key: UIButton, active: Bool) {
@@ -1296,14 +1302,30 @@ final class KeyboardController: UIInputViewController {
         return kind != .emailAddress && kind != .URL && !Self.isNumericKeyboard(kind) && !isCodeLikeASCIIField
     }
 
-    private func refreshEnglishKeyCase() {
-        guard englishShiftKey != nil else { return }
-        let before = textDocumentProxy.documentContextBeforeInput ?? (textDocumentProxy.hasText ? nil : "")
-        let enabled = englishShiftOverride ?? (allowsEnglishTypingAssistance && EnglishTyping.shouldCapitalize(
+    private var englishContextBeforeInput: String? {
+        guard allowsEnglishTypingAssistance else { return nil }
+        return textDocumentProxy.documentContextBeforeInput ?? (textDocumentProxy.hasText ? nil : "")
+    }
+
+    private func refreshEnglishKeyCase(before: String?) {
+        guard let key = englishShiftKey else { return }
+        let next = englishShift.overrideCase ?? ((before != nil || allowsEnglishTypingAssistance) && EnglishTyping.shouldCapitalize(
             textDocumentProxy.autocapitalizationType ?? .sentences, before: before
-        ))
-        englishShifted = enabled
-        updateShiftCase(shiftKey: englishShiftKey, letterKeys: englishLetterKeys, active: enabled)
+        ) ? .upper : .lower)
+        guard displayedEnglishCase != next else { return }
+        let active = next != .lower
+        if displayedEnglishCase == nil || (displayedEnglishCase == .lower) != (next == .lower) {
+            updateShiftCase(shiftKey: nil, letterKeys: englishLetterKeys, active: active)
+        }
+        displayedEnglishCase = next
+        if next == .locked {
+            key.configuration?.image = UIImage(systemName: "capslock.fill")
+            key.accessibilityTraits = [.button, .selected]
+            key.accessibilityValue = L10n.text("大写锁定", "Caps Lock")
+        } else {
+            key.accessibilityValue = nil
+            setShiftAppearance(key, active: active)
+        }
     }
 
     private func rebuildControls(layout: KeyLayout, wideNine: Bool) {
@@ -1489,6 +1511,7 @@ final class KeyboardController: UIInputViewController {
 
     @objc private func insertFlickSymbol(_ gesture: SymbolFlick) {
         guard let symbol = gesture.symbol else { return }
+        englishShift.cancelDoubleTap()
         insertLiteral(String(symbol))
         refresh()
     }
@@ -1578,7 +1601,7 @@ final class KeyboardController: UIInputViewController {
 
     private func adjustCaret(by offset: Int) {
         guard offset != 0 else { return }
-        englishShiftOverride = nil
+        englishShift.consumeOverride()
         textDocumentProxy.adjustTextPosition(byCharacterOffset: offset)
     }
 
@@ -1816,8 +1839,9 @@ final class KeyboardController: UIInputViewController {
         } else {
             key = styledButton(title, style: style)
         }
-        key.addAction(UIAction { [weak self] _ in
+        key.addAction(UIAction { [weak self, weak key] _ in
             guard let self else { return }
+            if english && key !== englishShiftKey { englishShift.cancelDoubleTap() }
             closeCandidates()
             action(self)
             self.refresh()
@@ -2052,13 +2076,14 @@ final class KeyboardController: UIInputViewController {
         updateSettingsToggle()
         updateVoiceVisibility()
         updateReturnTitle()
-        refreshEnglishKeyCase()
         candidateScroll.setContentOffset(.zero, animated: false)
         if !settingsPanel.isHidden { refreshSettingsPanel() }
         if english {
+            let before = englishContextBeforeInput
+            refreshEnglishKeyCase(before: before)
             performImmediateCandidateUpdate {
                 spelling.isHidden = true
-                refreshEnglishCompletions()
+                refreshEnglishCompletions(before: before)
             }
             return
         }
@@ -2121,42 +2146,37 @@ final class KeyboardController: UIInputViewController {
         }
     }
 
-    private func englishCompletionContext() -> (prefix: String, after: String?)? {
-        guard allowsEnglishTypingAssistance, textDocumentProxy.autocorrectionType != .no,
+    private func englishCompletionContext(before: String?) -> (prefix: String, after: String?)? {
+        guard let before, textDocumentProxy.autocorrectionType != .no,
               textDocumentProxy.spellCheckingType != .no,
               textDocumentProxy.selectedText?.isEmpty != false else { return nil }
         let after = textDocumentProxy.documentContextAfterInput
-        guard let prefix = EnglishTyping.prefix(before: textDocumentProxy.documentContextBeforeInput, after: after) else { return nil }
+        guard let prefix = EnglishTyping.prefix(before: before, after: after) else { return nil }
         return (prefix, after)
     }
 
-    private func refreshEnglishCompletions() {
-        guard let document, let (prefix, _) = englishCompletionContext() else {
+    private func refreshEnglishCompletions(before: String?) {
+        guard let document, let (prefix, _) = englishCompletionContext(before: before) else {
             englishTyping.clear()
-            performImmediateCandidateUpdate {
-                hideUnusedCandidateButtons(from: 0)
-                suggestions.layoutIfNeeded()
-            }
+            hideUnusedCandidateButtons(from: 0)
+            suggestions.layoutIfNeeded()
             return
         }
         let completions = englishTyping.completions(for: prefix)
-        performImmediateCandidateUpdate {
-            var poolIndex = 0
-            for (index, word) in completions.enumerated() {
-                let choice = candidateButton(at: poolIndex, title: word, style: index == 0 ? .preferredCandidate : .candidate) { keyboard in
-                    guard keyboard.currentDocumentID == document, let context = keyboard.englishCompletionContext(),
-                          context.prefix == prefix else { return }
-                    let suffix = String(word.dropFirst(prefix.count))
-                    keyboard.englishShiftOverride = nil
-                    keyboard.commitTypedText(suffix + (context.after?.isEmpty != false ? " " : ""))
-                }
-                poolIndex += 1
-                choice.accessibilityIdentifier = "english-completion:\(word)"
-                choice.accessibilityLanguage = "en"
+        for (index, word) in completions.enumerated() {
+            let choice = candidateButton(at: index, title: word, style: index == 0 ? .preferredCandidate : .candidate) { keyboard in
+                guard keyboard.currentDocumentID == document,
+                      let context = keyboard.englishCompletionContext(before: keyboard.englishContextBeforeInput),
+                      context.prefix == prefix else { return }
+                let suffix = String(word.dropFirst(prefix.count))
+                keyboard.englishShift.consumeOverride()
+                keyboard.commitTypedText(suffix + (context.after?.isEmpty != false ? " " : ""))
             }
-            hideUnusedCandidateButtons(from: poolIndex)
-            suggestions.layoutIfNeeded()
+            choice.accessibilityIdentifier = "english-completion:\(word)"
+            choice.accessibilityLanguage = "en"
         }
+        hideUnusedCandidateButtons(from: completions.count)
+        suggestions.layoutIfNeeded()
     }
 }
 

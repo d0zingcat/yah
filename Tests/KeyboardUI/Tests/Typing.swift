@@ -1,6 +1,27 @@
 import XCTest
 
 final class Typing: KeyboardUITest {
+    func testEnglishCapsLock() {
+        tap("英")
+        // Sentence capitalization already shows uppercase before the first tap.
+        keyboardButton("Shift").doubleTap()
+        type("ABC")
+        tap("空格")
+        type("DE")
+        tap("Shift")
+        type("fg")
+        tap("Shift")
+        type("Hi")
+        XCTAssertEqual(field.value as? String, "ABC DEfgHi")
+
+        keyboardButton("Shift").doubleTap()
+        type("JK")
+        tap("中")
+        tap("英")
+        type("lm")
+        XCTAssertEqual(field.value as? String, "ABC DEfgHiJKlm")
+    }
+
     func testBackspaceRepeatInTextAndComposition() {
         tap("英")
         type("Abcdefghij")

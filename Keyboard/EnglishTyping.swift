@@ -1,5 +1,32 @@
 import UIKit
 
+struct EnglishShift {
+    enum Case { case lower, upper, locked }
+
+    private(set) var overrideCase: Case?
+    private var lastTap: TimeInterval?
+
+    mutating func tap(at time: TimeInterval, current: Case) {
+        if current == .locked {
+            overrideCase = .lower
+            lastTap = nil
+        } else if let previous = lastTap, time - previous <= 0.35 {
+            overrideCase = .locked
+            lastTap = nil
+        } else {
+            overrideCase = current == .lower ? .upper : .lower
+            lastTap = time
+        }
+    }
+
+    mutating func cancelDoubleTap() { lastTap = nil }
+
+    mutating func consumeOverride() {
+        cancelDoubleTap()
+        if overrideCase != .locked { overrideCase = nil }
+    }
+}
+
 @MainActor
 final class EnglishTyping {
     private lazy var checker = UITextChecker()
