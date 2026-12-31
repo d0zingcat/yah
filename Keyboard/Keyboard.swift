@@ -435,7 +435,7 @@ final class KeyboardController: UIInputViewController {
         super.viewDidLoad()
         CrashDiagnostics.install(process: .keyboard)
         isDiagnosticsActive = true
-        VoiceDelivery.prune()
+        VoiceDelivery.pruneAsync()
         if UserDefaults.standard.bool(forKey: Self.contextPreference) { enableContextualRanking() }
         let sharedScheme = Self.sharedDefaults?.string(forKey: "scheme")
         let initialScheme = (sharedScheme ?? UserDefaults.standard.string(forKey: "scheme")).flatMap(Scheme.init(rawValue:)) ?? .full
@@ -816,7 +816,7 @@ final class KeyboardController: UIInputViewController {
         super.viewWillAppear(animated)
         Self.callArbiter("activateArbiterCheck")
         InputStatisticsStore.setSharedSyncEnabled(true)
-        InputStatisticsStore.syncPendingToShared()
+        DispatchQueue.main.async { InputStatisticsStore.syncPendingToShared() }
         CrashDiagnostics.markActive()
         isDiagnosticsActive = true
         resetTransientInteractionState()
@@ -901,21 +901,22 @@ final class KeyboardController: UIInputViewController {
         UIView.performWithoutAnimation {
             view.layer.removeAllAnimations()
             clearButtonHighlights(in: view)
-            view.layoutIfNeeded()
         }
-        CATransaction.flush()
     }
 
     private func clearButtonHighlights(in root: UIView) {
         for subview in root.subviews {
             subview.layer.removeAllAnimations()
             if let button = subview as? UIButton {
-                if button.isTracking {
+                let wasTracking = button.isTracking
+                let wasHighlighted = button.isHighlighted
+                if wasTracking {
                     button.cancelTracking(with: nil)
                 }
-                button.isHighlighted = false
-                button.setNeedsUpdateConfiguration()
-                button.updateConfiguration()
+                if wasHighlighted || wasTracking {
+                    button.isHighlighted = false
+                    button.setNeedsUpdateConfiguration()
+                }
                 button.layer.sublayers?.forEach { $0.removeAllAnimations() }
             }
             if !subview.subviews.isEmpty {
@@ -1668,8 +1669,13 @@ final class KeyboardController: UIInputViewController {
 
     private func updateKeyboardHeight() {
         let statusHeight = max(36, ceil(voiceStatus.font.lineHeight * 2) + 6)
-        voiceStatusHeightConstraint?.constant = statusHeight
-        keyboardHeight?.constant = preferredKeyboardHeight + (voiceStatusRow.isHidden ? 0 : statusHeight)
+        if voiceStatusHeightConstraint?.constant != statusHeight {
+            voiceStatusHeightConstraint?.constant = statusHeight
+        }
+        let targetHeight = preferredKeyboardHeight + (voiceStatusRow.isHidden ? 0 : statusHeight)
+        if keyboardHeight?.constant != targetHeight {
+            keyboardHeight?.constant = targetHeight
+        }
     }
 
     @objc private func playKeyFeedback() {
@@ -1922,8 +1928,9 @@ final class KeyboardController: UIInputViewController {
             correctionForm = outputForm
         }
         engine.setOutputForm(outputForm)
-        // At most seven alternatives, considering one, two or three touched neighbours together.
-        let touches = Array(edgeTouches.suffix(3))
+        // At most three alternatives (or one in Low Power Mode) to keep keystrokes responsive.
+        let maxTouches = ProcessInfo.processInfo.isLowPowerModeEnabled ? 1 : 2
+        let touches = Array(edgeTouches.suffix(maxTouches))
         var seen = Set(native)
         var matches: [(code: String, word: String, edits: Int)] = []
         for mask in 1..<(1 << touches.count) {
@@ -2076,7 +2083,9 @@ final class KeyboardController: UIInputViewController {
         updateSettingsToggle()
         updateVoiceVisibility()
         updateReturnTitle()
-        candidateScroll.setContentOffset(.zero, animated: false)
+        if candidateScroll.contentOffset.x != 0 {
+            candidateScroll.setContentOffset(.zero, animated: false)
+        }
         if !settingsPanel.isHidden { refreshSettingsPanel() }
         if english {
             let before = englishContextBeforeInput
@@ -2087,7 +2096,7 @@ final class KeyboardController: UIInputViewController {
             }
             return
         }
-        let presentation = composition.presentation(followingLimit: 16)
+        let presentation = composition.presentation(followingLimit: 8)
         let displayed = presentation.spelling
         let spellingText = nineKeys ? displayed.map { key in
             guard let ascii = key.asciiValue, (65...72).contains(ascii) else { return String(key) }
@@ -2142,7 +2151,6 @@ final class KeyboardController: UIInputViewController {
                 choice.accessibilityIdentifier = "candidate-strip-later-word"
             }
             hideUnusedCandidateButtons(from: poolIndex)
-            suggestions.layoutIfNeeded()
         }
     }
 
@@ -2648,6 +2656,10 @@ private enum VoiceDelivery {
         return true
     }
 
+    static func pruneAsync() {
+        DispatchQueue.global(qos: .utility).async { prune() }
+    }
+
     static func prune() {
         guard let directory = ensuredDirectory, let urls = try? FileManager.default.contentsOfDirectory(
             at: directory, includingPropertiesForKeys: [.creationDateKey]) else { return }
@@ -2818,9 +2830,29 @@ private final class LetterButton: PreviewKeyButton {
 
 private final class CandidateStrip: UIView {
     private var width: CGFloat = 0
+    private var cachedWidths: [String: CGFloat] = [:]
+    private var cachedFont: UIFont?
 
     override var intrinsicContentSize: CGSize {
         CGSize(width: width, height: UIView.noIntrinsicMetric)
+    }
+
+    private func measuredWidth(for button: CandidateStripButton) -> CGFloat {
+        guard let title = button.configuration?.title, !title.isEmpty, let font = button.configuredFont else {
+            return button.intrinsicContentSize.width
+        }
+        if cachedFont != font {
+            cachedWidths.removeAll(keepingCapacity: true)
+            cachedFont = font
+        }
+        if let cached = cachedWidths[title] {
+            return cached
+        }
+        let textWidth = ceil((title as NSString).size(withAttributes: [.font: font]).width)
+        let total = textWidth + 16 // matches leading/trailing contentInsets of 8pt each
+        if cachedWidths.count >= 256 { cachedWidths.removeAll(keepingCapacity: true) }
+        cachedWidths[title] = total
+        return total
     }
 
     // The row height is fixed by the toolbar. Position the pooled buttons
@@ -2829,10 +2861,10 @@ private final class CandidateStrip: UIView {
         var x: CGFloat = 0
         for button in buttons {
             if x > 0 { x += 4 }
-            let size = button.intrinsicContentSize
+            let buttonWidth = measuredWidth(for: button)
             button.autoresizingMask = .flexibleHeight
-            button.frame = CGRect(x: x, y: 0, width: size.width, height: bounds.height)
-            x += size.width
+            button.frame = CGRect(x: x, y: 0, width: buttonWidth, height: bounds.height)
+            x += buttonWidth
         }
         if width != x {
             width = x

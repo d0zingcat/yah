@@ -3,7 +3,9 @@ import Foundation
 @MainActor
 final class KeyboardVoiceRefresh {
     private static let activeInterval: TimeInterval = 0.1
+    private static let lowPowerActiveInterval: TimeInterval = 0.2
     private static let idleInterval: TimeInterval = 1
+    private static let lowPowerIdleInterval: TimeInterval = 2
 
     private let refresh: () -> Void
     private var stateToken: Int32?
@@ -41,9 +43,11 @@ final class KeyboardVoiceRefresh {
 
     func schedule(active: Bool, messageExpires: Date? = nil) {
         guard running else { return }
-        let interval = active ? Self.activeInterval : Self.idleInterval
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let baseActive = lowPower ? Self.lowPowerActiveInterval : Self.activeInterval
+        let interval = active ? baseActive : (lowPower ? Self.lowPowerIdleInterval : Self.idleInterval)
         let remaining = messageExpires?.timeIntervalSinceNow ?? interval
-        let delay = min(interval, max(Self.activeInterval, remaining))
+        let delay = min(interval, max(baseActive, remaining))
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] timer in
             Task { @MainActor in

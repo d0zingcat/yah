@@ -106,6 +106,10 @@ private final class KeyboardOrbWaveformView: UIView {
             self, selector: #selector(updateAnimation),
             name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil
         )
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(updateFrameRate),
+            name: .NSProcessInfoPowerStateDidChange, object: nil
+        )
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -170,16 +174,31 @@ private final class KeyboardOrbWaveformView: UIView {
             return
         }
 
-        guard displayLink == nil else { return }
+        guard displayLink == nil else {
+            updateFrameRate()
+            return
+        }
         let target = AnimationTarget()
         target.orb = self
         let link = CADisplayLink(target: target, selector: #selector(AnimationTarget.step(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.preferredFrameRateRange = preferredFrameRateRange()
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
+    private func preferredFrameRateRange() -> CAFrameRateRange {
+        if ProcessInfo.processInfo.isLowPowerModeEnabled {
+            return CAFrameRateRange(minimum: 20, maximum: 30, preferred: 30)
+        }
+        return CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+    }
+
+    @objc private func updateFrameRate() {
+        displayLink?.preferredFrameRateRange = preferredFrameRateRange()
+    }
+
     private func step(at timestamp: CFTimeInterval) {
+        guard !isHidden, superview?.isHidden != true else { return }
         let delta = CGFloat(max(0, min(0.05, timestamp - (lastFrame ?? timestamp))))
         lastFrame = timestamp
         elapsed += delta
@@ -365,12 +384,14 @@ final class KeyboardVoicePanel: UIView, UIGestureRecognizerDelegate {
 
     func renderDirect(title: String, message: String, levels: [Float], mode: DirectMode) {
         directMode = mode
-        statusLabel.text = title
+        if statusLabel.text != title { statusLabel.text = title }
         let trimmed = message.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        draftLabel.text = trimmed
-        draftLabel.isHidden = trimmed.isEmpty
-        cancelButton.isHidden = mode == .finishing
-        cancelButton.isEnabled = mode != .finishing
+        if draftLabel.text != trimmed { draftLabel.text = trimmed }
+        let hideDraft = trimmed.isEmpty
+        if draftLabel.isHidden != hideDraft { draftLabel.isHidden = hideDraft }
+        let isFinishing = mode == .finishing
+        if cancelButton.isHidden != isFinishing { cancelButton.isHidden = isFinishing }
+        if cancelButton.isEnabled != !isFinishing { cancelButton.isEnabled = !isFinishing }
 
         let orbMode: KeyboardOrbWaveformView.Mode = switch mode {
         case .listening: .listening
